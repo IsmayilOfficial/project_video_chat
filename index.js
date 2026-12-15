@@ -78,6 +78,15 @@ io.on('connection', (socket) => {
     socket.to(roomId).emit('room-user-joined', { id: socket.id, name: members.get(socket.id) });
   });
 
+  socket.on('room-update-name', (payload = {}) => {
+    const roomId = socket.data.roomId;
+    const members = roomId && roomMembers.get(roomId);
+    if (!members || !members.has(socket.id)) return;
+    const name = typeof payload.name === 'string' ? payload.name.slice(0, 60) : 'Guest';
+    members.set(socket.id, name);
+    socket.to(roomId).emit('room-user-renamed', { id: socket.id, name });
+  });
+
   socket.on('room-signal', (payload = {}) => {
     const roomId = socket.data.roomId;
     const to = payload.to;

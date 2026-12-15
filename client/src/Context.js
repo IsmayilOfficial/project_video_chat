@@ -138,8 +138,15 @@ const ContextProvider = ({ children }) => {
     }
   }, [stream, roomId, name]);
 
-  const createRoomPeer = (participantId, initiator, participantName) => {
+  const getOutgoingStream = () => {
     const localStream = localStreamRef.current;
+    const screenTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
+    if (!localStream || !screenTrack) return localStream;
+    return new MediaStream([...localStream.getAudioTracks(), screenTrack]);
+  };
+
+  const createRoomPeer = (participantId, initiator, participantName) => {
+    const localStream = getOutgoingStream();
     if (!localStream || !participantId || roomPeers.current[participantId]) return roomPeers.current[participantId];
     const peer = new Peer({ initiator, trickle: false, stream: localStream });
     peer.on('signal', (signal) => socket.emit('room-signal', {
@@ -165,6 +172,7 @@ const ContextProvider = ({ children }) => {
       setMediaError('Enter a valid room name to join.');
       return;
     }
+    if (roomIdRef.current === cleanId) return;
     if (roomIdRef.current && roomIdRef.current !== cleanId) leaveRoom();
     roomIdRef.current = '';
     setRoomParticipants([]);
@@ -254,7 +262,7 @@ const ContextProvider = ({ children }) => {
     setCallAccepted(true);
     setCallEnded(false);
     setMediaError('');
-    const peer = new Peer({ initiator: false, trickle: false, stream });
+    const peer = new Peer({ initiator: false, trickle: false, stream: getOutgoingStream() });
     peer.on('signal', (data) => socket.emit('answerCall', { signal: data, to: call.from }));
     peer.on('stream', setRemoteStream);
     peer.on('error', () => setMediaError('The peer connection encountered a problem. Check your network and try again.'));
@@ -272,7 +280,7 @@ const ContextProvider = ({ children }) => {
     setCallEnded(false);
     setRemoteStream(null);
     setMediaError('');
-    const peer = new Peer({ initiator: true, trickle: false, stream });
+    const peer = new Peer({ initiator: true, trickle: false, stream: getOutgoingStream() });
     peer.on('signal', (data) => socket.emit('callUser', { userToCall: id.trim(), signalData: data, name }));
     peer.on('stream', setRemoteStream);
     peer.on('error', () => setMediaError('The peer connection encountered a problem. Check your network and try again.'));

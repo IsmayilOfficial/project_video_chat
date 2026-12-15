@@ -38,7 +38,7 @@ npm start
 
 The client runs at http://localhost:3000 and the signaling server listens on port 5000.
 
-Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://localhost:5000 for local development. The client also retains the previous hosted signaling URL as a fallback when this variable is not set. For deployment, set REACT_APP_SIGNALING_URL to your server URL and configure CLIENT_ORIGINS on the server with a comma-separated list of allowed frontend origins (for example, https://your-app.example.com). Do not use a wildcard origin in production.
+Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://localhost:5000 for local development. For deployment, set REACT_APP_SIGNALING_URL to your server URL and configure CLIENT_ORIGINS on the server with a comma-separated list of allowed frontend origins (for example, https://your-app.example.com). Do not use a wildcard origin in production.
 
 ## Make a call
 1. Open the app in two browser sessions.
@@ -62,9 +62,9 @@ Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://l
 | Server | Node.js, Express |
 
 ## Roadmap
-- [ ] Environment-based signaling URL and CORS configuration
-- [ ] Robust media permission and connection error states
-- [ ] Call lifecycle cleanup without page reloads
+- [x] Environment-based signaling URL and CORS configuration
+- [x] Robust media permission and connection error states
+- [x] Call lifecycle cleanup without page reloads
 - [ ] Microphone and camera controls
 - [ ] Screen sharing
 - [ ] Room links and group calls

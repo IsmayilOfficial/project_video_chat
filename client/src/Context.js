@@ -11,6 +11,7 @@ const ContextProvider = ({ children }) => {
   const [callAccepted, setCallAccepted] = useState(false);
   const [callEnded, setCallEnded] = useState(false);
   const [stream, setStream] = useState();
+  const [previewStream, setPreviewStream] = useState();
   const [remoteStream, setRemoteStream] = useState();
   const [roomParticipants, setRoomParticipants] = useState([]);
   const [roomId, setRoomId] = useState(initialRoom);
@@ -29,6 +30,8 @@ const ContextProvider = ({ children }) => {
   const localStreamRef = useRef();
   const displayStreamRef = useRef();
   const activePeerId = useRef();
+  const nameRef = useRef(name);
+  nameRef.current = name;
   const roomPeers = useRef({});
   const roomIdRef = useRef('');
 
@@ -62,7 +65,7 @@ const ContextProvider = ({ children }) => {
     };
     const handleRoomUsers = (users) => {
       if (!mounted) return;
-      (users || []).forEach((participant) => createRoomPeer(participant.id, true));
+      (users || []).forEach((participant) => createRoomPeer(participant.id, true, participant.name));
       setJoinedRoom(true);
     };
     const handleRoomUserJoined = ({ id, name: participantName }) => {
@@ -98,6 +101,7 @@ const ContextProvider = ({ children }) => {
           if (mounted) {
             localStreamRef.current = currentStream;
             setStream(currentStream);
+            setPreviewStream(currentStream);
           } else currentStream.getTracks().forEach((track) => track.stop());
         })
         .catch((error) => {
@@ -135,10 +139,11 @@ const ContextProvider = ({ children }) => {
   }, [stream, roomId, name]);
 
   const createRoomPeer = (participantId, initiator, participantName) => {
-    if (!stream || !participantId || roomPeers.current[participantId]) return roomPeers.current[participantId];
-    const peer = new Peer({ initiator, trickle: false, stream });
+    const localStream = localStreamRef.current;
+    if (!localStream || !participantId || roomPeers.current[participantId]) return roomPeers.current[participantId];
+    const peer = new Peer({ initiator, trickle: false, stream: localStream });
     peer.on('signal', (signal) => socket.emit('room-signal', {
-      roomId: roomIdRef.current, to: participantId, signal, name: name || 'Guest',
+      roomId: roomIdRef.current, to: participantId, signal, name: nameRef.current || 'Guest',
     }));
     peer.on('stream', (remote) => {
       setRoomParticipants((current) => {
@@ -208,6 +213,7 @@ const ContextProvider = ({ children }) => {
     }
     if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
     displayStreamRef.current = null;
+    setPreviewStream(stream);
     setIsSharingScreen(false);
   };
 
@@ -230,6 +236,7 @@ const ContextProvider = ({ children }) => {
         try { peer.replaceTrack(cameraTrack, displayTrack, stream); } catch (error) { /* peer may still be negotiating */ }
       });
       displayStreamRef.current = displayStream;
+      setPreviewStream(displayStream);
       displayTrack.onended = stopScreenShare;
       setIsSharingScreen(true);
       setMediaError('');
@@ -292,7 +299,7 @@ const ContextProvider = ({ children }) => {
 
   return (
     <SocketContext.Provider value={{
-      call, callAccepted, myVideo, userVideo, stream, remoteStream, roomParticipants,
+      call, callAccepted, myVideo, userVideo, stream, previewStream, remoteStream, roomParticipants,
       roomId, joinedRoom, joinRoom, leaveRoom, copyInviteLink, isSharingScreen,
       startScreenShare, stopScreenShare, mediaError, audioEnabled, videoEnabled,
       toggleAudio, toggleVideo, name, setName, callEnded, me, callUser, leaveCall, answerCall,

@@ -19,7 +19,7 @@ const useStyles = makeStyles(() => ({
   deviceButton: { flex: 1, minWidth: 0, minHeight: 42, borderRadius: 10, color: '#dbe4f8', background: 'rgba(90, 107, 145, .2)', textTransform: 'none', fontSize: 12, fontWeight: 700, boxShadow: 'none', '&:hover': { background: 'rgba(105, 123, 165, .3)', boxShadow: 'none' }, '&.Mui-disabled': { color: '#64708a', background: 'rgba(90, 107, 145, .08)' } },
 }));
 const Sidebar = ({ children }) => {
-  const { me, callAccepted, name, setName, callEnded, leaveCall, callUser, stream, audioEnabled, videoEnabled, toggleAudio, toggleVideo, startScreenShare, stopScreenShare, isSharingScreen, roomId, joinedRoom, joinRoom, leaveRoom, copyInviteLink } = useContext(SocketContext);
+  const { me, callAccepted, name, setName, callEnded, leaveCall, callUser, stream, audioEnabled, videoEnabled, toggleAudio, toggleVideo, startScreenShare, stopScreenShare, isSharingScreen, roomId, joinedRoom, joinRoom, leaveRoom } = useContext(SocketContext);
   const [idToCall, setIdToCall] = useState('');
   const [roomInput, setRoomInput] = useState(roomId || '');
   const classes = useStyles();
@@ -46,7 +46,7 @@ const Sidebar = ({ children }) => {
               <Button className={classes.button} variant="contained" fullWidth startIcon={<MeetingRoom />} onClick={createRoom}>Create new room</Button>
               <div style={{ height: 9 }} />
               <Button className={classes.button} variant="contained" fullWidth disabled={!roomInput.trim()} onClick={() => joinRoom(roomInput)}>Join room</Button>
-              {joinedRoom && <><div style={{ height: 9 }} /><Button className={classes.button} variant="contained" fullWidth startIcon={<Link />} onClick={copyInviteLink}>Copy room invite link</Button><div style={{ height: 9 }} /><Button className={classes.button} variant="outlined" fullWidth onClick={leaveRoom}>Leave room</Button></>}
+              {joinedRoom && <><div style={{ height: 9 }} /><CopyToClipboard text={`${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`}><Button className={classes.button} variant="contained" fullWidth startIcon={<Link />}>Copy room invite link</Button></CopyToClipboard><div style={{ height: 9 }} /><Button className={classes.button} variant="outlined" fullWidth onClick={leaveRoom}>Leave room</Button></>}
             </Grid>
             <Grid item xs={12} className={classes.section}>
               <Typography className={classes.heading}>Audio, video & screen</Typography>

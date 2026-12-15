@@ -36,7 +36,8 @@ io.on('connection', (socket) => {
     peerBySocket.delete(socket.id);
   });
 
-  socket.on('callUser', ({ userToCall, signalData, name }) => {
+  socket.on('callUser', (payload = {}) => {
+    const { userToCall, signalData, name } = payload;
     if (typeof userToCall !== 'string' || !userToCall || !signalData) return;
     peerBySocket.set(socket.id, userToCall);
     peerBySocket.set(userToCall, socket.id);
@@ -49,7 +50,8 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('endCall', ({ to }) => {
+  socket.on('endCall', (payload = {}) => {
+    const { to } = payload;
     if (typeof to !== 'string' || !to) return;
     io.to(to).emit('callEnded');
     peerBySocket.delete(socket.id);

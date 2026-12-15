@@ -83,6 +83,9 @@ const ContextProvider = ({ children }) => {
       (users || []).forEach((participant) => createRoomPeer(participant.id, true, participant.name));
       setJoinedRoom(true);
     };
+    const handleRoomUserRenamed = ({ id, name: participantName }) => {
+      setRoomParticipants((current) => current.map((participant) => participant.id === id ? { ...participant, name: participantName || 'Participant' } : participant));
+    };
     const handleRoomUserJoined = ({ id, name: participantName }) => {
       setRoomParticipants((current) => current.some((p) => p.id === id) ? current : [...current, { id, name: participantName || 'Participant' }]);
     };
@@ -107,6 +110,7 @@ const ContextProvider = ({ children }) => {
     socket.on('callEnded', handleCallEnded);
     socket.on('room-users', handleRoomUsers);
     socket.on('room-user-joined', handleRoomUserJoined);
+    socket.on('room-user-renamed', handleRoomUserRenamed);
     socket.on('room-signal', handleRoomSignal);
     socket.on('room-user-left', handleRoomUserLeft);
 
@@ -139,6 +143,7 @@ const ContextProvider = ({ children }) => {
       socket.off('callEnded', handleCallEnded);
       socket.off('room-users', handleRoomUsers);
       socket.off('room-user-joined', handleRoomUserJoined);
+      socket.off('room-user-renamed', handleRoomUserRenamed);
       socket.off('room-signal', handleRoomSignal);
       socket.off('room-user-left', handleRoomUserLeft);
       if (connectionRef.current) connectionRef.current.destroy();
@@ -154,6 +159,8 @@ const ContextProvider = ({ children }) => {
     if (stream && roomId && roomId !== roomIdRef.current) {
       roomIdRef.current = roomId;
       socket.emit('room-join', { roomId, name: name || 'Guest' });
+    } else if (stream && roomId && roomId === roomIdRef.current) {
+      socket.emit('room-update-name', { name: name || 'Guest' });
     }
   }, [stream, roomId, name]);
 

@@ -9,6 +9,7 @@ A lightweight real-time video calling app built with React, WebRTC, Socket.IO, a
 - Incoming call notifications and one-click answering.
 - Responsive meeting interface for desktop and mobile.
 - Separate React client and Node.js signaling server.
+- GitHub Actions checks for server syntax and a React production build.
 
 ## Project structure
 - client/ — React application and UI components

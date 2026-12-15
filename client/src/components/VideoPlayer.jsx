@@ -13,7 +13,7 @@ const useStyles = makeStyles(() => ({
   roomLabel: { color: '#8f9bb5', fontSize: 12, marginBottom: 14 },
 }));
 const VideoPlayer = () => {
-  const { name, callAccepted, myVideo, userVideo, callEnded, previewStream, remoteStream, roomParticipants, roomId, joinedRoom, call, mediaError } = useContext(SocketContext);
+  const { name, callAccepted, callEnded, previewStream, remoteStream, roomParticipants, roomId, joinedRoom, call, mediaError } = useContext(SocketContext);
   const classes = useStyles();
   return (
     <>

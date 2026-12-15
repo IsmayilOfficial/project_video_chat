@@ -30,12 +30,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: client/package-lock.json
-      - name: Refresh legacy npm lockfile with compatibility override
+      - name: Install client dependencies and refresh legacy lockfile
         working-directory: client
-        run: npm install --package-lock-only --legacy-peer-deps
-      - name: Install client dependencies
-        working-directory: client
-        run: npm ci --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Build client
         working-directory: client
         env:

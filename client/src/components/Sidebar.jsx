@@ -24,7 +24,10 @@ const Sidebar = ({ children }) => {
   const [roomInput, setRoomInput] = useState(roomId || '');
   const classes = useStyles();
   const createRoom = () => {
-    const id = `meet-${Math.random().toString(36).slice(2, 9)}`;
+    const token = window.crypto && window.crypto.randomUUID
+      ? window.crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : Math.random().toString(36).slice(2, 14);
+    const id = `meet-${token}`;
     setRoomInput(id);
     joinRoom(id);
   };

@@ -70,7 +70,7 @@ io.on('connection', (socket) => {
       members = new Map();
       roomMembers.set(roomId, members);
     }
-    const existingUsers = Array.from(members.entries()).map(([id, userName]) => ({ id, name: userName }));
+    const existingUsers = Array.from(members.entries()).filter(([id]) => id !== socket.id).map(([id, userName]) => ({ id, name: userName }));
     members.set(socket.id, typeof payload.name === 'string' ? payload.name.slice(0, 60) : 'Guest');
     socket.data.roomId = roomId;
     socket.join(roomId);

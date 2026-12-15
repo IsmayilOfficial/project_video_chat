@@ -32,7 +32,7 @@ const App = () => {
           </div>
           <div className={classes.status}>● Secure peer connection</div>
         </header>
-        <Typography className={classes.intro}>A simple space for face-to-face conversations. Share your call ID with someone, or enter their ID to start a conversation.</Typography>
+        <Typography className={classes.intro}>Create a room, invite your team with one link, and meet face to face. You can also make a direct one-to-one call using a participant ID.</Typography>
         <div className={classes.workspace}>
           <section className={classes.videoPanel}>
             <Typography variant="h6" className={classes.panelHeading}>Your meeting</Typography>

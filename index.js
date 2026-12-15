@@ -10,6 +10,7 @@ const configuredOrigins = process.env.CLIENT_ORIGINS
 
 const corsOptions = { origin: configuredOrigins, methods: ['GET', 'POST'] };
 const io = require('socket.io')(server, { cors: corsOptions });
+const peerBySocket = new Map();
 
 app.use(cors(corsOptions));
 
@@ -27,21 +28,32 @@ io.on('connection', (socket) => {
   socket.emit('me', socket.id);
 
   socket.on('disconnect', () => {
-    socket.broadcast.emit('callEnded');
+    const peerId = peerBySocket.get(socket.id);
+    if (peerId) {
+      io.to(peerId).emit('callEnded');
+      peerBySocket.delete(peerId);
+    }
+    peerBySocket.delete(socket.id);
   });
 
-  socket.on('callUser', ({ userToCall, signalData, from, name }) => {
-    io.to(userToCall).emit('callUser', { signal: signalData, from, name });
+  socket.on('callUser', ({ userToCall, signalData, name }) => {
+    if (typeof userToCall !== 'string' || !userToCall || !signalData) return;
+    peerBySocket.set(socket.id, userToCall);
+    peerBySocket.set(userToCall, socket.id);
+    io.to(userToCall).emit('callUser', { signal: signalData, from: socket.id, name: typeof name === 'string' ? name : '' });
   });
 
   socket.on('answerCall', (data) => {
-    io.to(data.to).emit('callAccepted', data.signal);
+    if (data && typeof data.to === 'string' && data.signal) {
+      io.to(data.to).emit('callAccepted', data.signal);
+    }
   });
 
   socket.on('endCall', ({ to }) => {
-    if (typeof to === 'string' && to.length > 0) {
-      io.to(to).emit('callEnded');
-    }
+    if (typeof to !== 'string' || !to) return;
+    io.to(to).emit('callEnded');
+    peerBySocket.delete(socket.id);
+    peerBySocket.delete(to);
   });
 });
 

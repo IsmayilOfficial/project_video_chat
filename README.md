@@ -7,6 +7,7 @@ A lightweight real-time video calling app built with React, WebRTC, Socket.IO, a
 - Socket.IO signaling for discovering and connecting participants.
 - Personal call ID that can be copied and shared.
 - Incoming call notifications and one-click answering.
+- In-call microphone and camera toggles.
 - Responsive meeting interface for desktop and mobile.
 - Separate React client and Node.js signaling server.
 - GitHub Actions checks for server syntax and a React production build.
@@ -67,7 +68,7 @@ Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://l
 - [x] Environment-based signaling URL and CORS configuration
 - [x] Robust media permission and connection error states
 - [x] Call lifecycle cleanup without page reloads
-- [ ] Microphone and camera controls
+- [x] Microphone and camera controls
 - [ ] Screen sharing
 - [ ] Room links and group calls
 - [ ] Automated tests and deployment workflow

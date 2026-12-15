@@ -1,2 +1,9 @@
 node_modules/
 build/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+client/.env
+client/.env.local

@@ -19,8 +19,9 @@ const ContextProvider = ({ children }) => {
   const myVideo = useRef();
   const userVideo = useRef();
   const connectionRef = useRef();
+  const localStreamRef = useRef();
+  const activePeerId = useRef();
 
-  // Attach streams after React has mounted the corresponding video elements.
   useEffect(() => {
     if (myVideo.current && stream) myVideo.current.srcObject = stream;
   }, [stream]);
@@ -31,7 +32,6 @@ const ContextProvider = ({ children }) => {
 
   useEffect(() => {
     let mounted = true;
-
     const handleMe = (id) => setMe(id);
     const handleIncomingCall = ({ from, name: callerName, signal }) => {
       setCall({ isReceivingCall: true, from, name: callerName, signal });
@@ -44,6 +44,7 @@ const ContextProvider = ({ children }) => {
     const handleCallEnded = () => {
       if (connectionRef.current) connectionRef.current.destroy();
       connectionRef.current = null;
+      activePeerId.current = null;
       setCallAccepted(false);
       setCallEnded(true);
       setRemoteStream(null);
@@ -60,8 +61,12 @@ const ContextProvider = ({ children }) => {
     } else {
       navigator.mediaDevices.getUserMedia({ video: true, audio: true })
         .then((currentStream) => {
-          if (mounted) setStream(currentStream);
-          else currentStream.getTracks().forEach((track) => track.stop());
+          if (mounted) {
+            localStreamRef.current = currentStream;
+            setStream(currentStream);
+          } else {
+            currentStream.getTracks().forEach((track) => track.stop());
+          }
         })
         .catch((error) => {
           if (!mounted) return;
@@ -79,9 +84,9 @@ const ContextProvider = ({ children }) => {
       socket.off('callAccepted', handleCallAccepted);
       socket.off('callEnded', handleCallEnded);
       if (connectionRef.current) connectionRef.current.destroy();
-      if (stream) stream.getTracks().forEach((track) => track.stop());
+      if (localStreamRef.current) localStreamRef.current.getTracks().forEach((track) => track.stop());
     };
-    // The socket listeners and media request are initialized once per provider.
+    // Socket listeners and the media request are initialized once per provider.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -97,7 +102,7 @@ const ContextProvider = ({ children }) => {
       setMediaError('Your camera and microphone must be ready before answering a call.');
       return;
     }
-
+    activePeerId.current = call.from;
     setCallAccepted(true);
     setCallEnded(false);
     setMediaError('');
@@ -112,7 +117,7 @@ const ContextProvider = ({ children }) => {
       setMediaError(!stream ? 'Allow camera and microphone access before starting a call.' : 'Enter the other participant’s call ID.');
       return;
     }
-
+    activePeerId.current = id.trim();
     setCallAccepted(false);
     setCallEnded(false);
     setRemoteStream(null);
@@ -125,8 +130,10 @@ const ContextProvider = ({ children }) => {
   };
 
   const leaveCall = () => {
+    if (activePeerId.current) socket.emit('endCall', { to: activePeerId.current });
     if (connectionRef.current) connectionRef.current.destroy();
     connectionRef.current = null;
+    activePeerId.current = null;
     setCallAccepted(false);
     setCallEnded(true);
     setRemoteStream(null);

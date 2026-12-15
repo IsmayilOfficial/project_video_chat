@@ -1,7 +1,7 @@
 import React, { useState, useContext } from 'react';
 import { Button, TextField, Grid, Typography, Container, Paper } from '@material-ui/core';
 import { CopyToClipboard } from 'react-copy-to-clipboard';
-import { Assignment, Phone, PhoneDisabled } from '@material-ui/icons';
+import { Assignment, Phone, PhoneDisabled, Mic, MicOff, Videocam, VideocamOff } from '@material-ui/icons';
 import { makeStyles } from '@material-ui/core/styles';
 import { SocketContext } from '../Context';
 
@@ -15,9 +15,11 @@ const useStyles = makeStyles(() => ({
   button: { minHeight: 44, borderRadius: 11, textTransform: 'none', fontWeight: 700, boxShadow: 'none' },
   primary: { background: 'linear-gradient(100deg, #7357f5, #4b83f5)', color: '#fff', '&:hover': { background: 'linear-gradient(100deg, #684be9, #4076e8)', boxShadow: 'none' } },
   secondary: { background: '#e65d78', color: '#fff', '&:hover': { background: '#d94c68' } },
+  deviceRow: { display: 'flex', gap: 10 },
+  deviceButton: { flex: 1, minWidth: 0, minHeight: 42, borderRadius: 10, color: '#dbe4f8', background: 'rgba(90, 107, 145, .2)', textTransform: 'none', fontSize: 12, fontWeight: 700, boxShadow: 'none', '&:hover': { background: 'rgba(105, 123, 165, .3)', boxShadow: 'none' }, '&.Mui-disabled': { color: '#64708a', background: 'rgba(90, 107, 145, .08)' } },
 }));
 const Sidebar = ({ children }) => {
-  const { me, callAccepted, name, setName, callEnded, leaveCall, callUser } = useContext(SocketContext);
+  const { me, callAccepted, name, setName, callEnded, leaveCall, callUser, stream, audioEnabled, videoEnabled, toggleAudio, toggleVideo } = useContext(SocketContext);
   const [idToCall, setIdToCall] = useState('');
   const classes = useStyles();
   return (
@@ -30,6 +32,14 @@ const Sidebar = ({ children }) => {
               <Typography className={classes.helper}>Choose the name other people will see.</Typography>
               <TextField className={classes.field} label="Your name" value={name} onChange={(e) => setName(e.target.value)} fullWidth variant="outlined" size="small" />
               <CopyToClipboard text={me || ''}><Button className={classes.button} variant="contained" fullWidth startIcon={<Assignment />}>Copy your call ID</Button></CopyToClipboard>
+            </Grid>
+            <Grid item xs={12} className={classes.section}>
+              <Typography className={classes.heading}>Audio & video</Typography>
+              <Typography className={classes.helper}>Turn your microphone or camera on and off at any time.</Typography>
+              <div className={classes.deviceRow}>
+                <Button className={classes.deviceButton} variant="contained" disabled={!stream} onClick={toggleAudio} startIcon={audioEnabled ? <Mic /> : <MicOff />}>{audioEnabled ? 'Mic on' : 'Mic off'}</Button>
+                <Button className={classes.deviceButton} variant="contained" disabled={!stream} onClick={toggleVideo} startIcon={videoEnabled ? <Videocam /> : <VideocamOff />}>{videoEnabled ? 'Camera on' : 'Camera off'}</Button>
+              </div>
             </Grid>
             <Grid item xs={12} className={classes.section}>
               <Typography className={classes.heading}>Start a conversation</Typography>

@@ -26,3 +26,121 @@ test('videoEffects exports complete background blur and camera filter presets', 
   assert.equal(getFilterOption('mono').cssFilter.includes('grayscale'), true);
   assert.equal(getFilterOption('nonexistent').id, 'none');
 });
+
+test('meetingRecorder selects supported MIME codecs, builds safe filenames, and formats duration/size', async () => {
+  const {
+    pickSupportedMimeType,
+    getFileExtensionForMime,
+    buildRecordingFilename,
+    formatRecordingDuration,
+    formatFileSize,
+  } = await import('../client/src/utils/meetingRecorder.js');
+
+  assert.equal(
+    pickSupportedMimeType((mime) => mime === 'video/webm;codecs=vp8,opus' || mime === 'video/webm'),
+    'video/webm;codecs=vp8,opus',
+  );
+  assert.equal(pickSupportedMimeType(() => false), '');
+  assert.equal(getFileExtensionForMime('video/webm;codecs=vp9,opus'), 'webm');
+  assert.equal(getFileExtensionForMime('video/mp4'), 'mp4');
+
+  const sampleDate = new Date(2026, 11, 15, 8, 5, 9);
+  assert.equal(
+    buildRecordingFilename('Design Sync!! #1', 'video/webm;codecs=vp8,opus', sampleDate),
+    'videomeet-design-sync-1-20261215-080509.webm',
+  );
+  assert.equal(
+    buildRecordingFilename('***', 'video/mp4', sampleDate),
+    'videomeet-meeting-20261215-080509.mp4',
+  );
+
+  assert.equal(formatRecordingDuration(0), '00:00');
+  assert.equal(formatRecordingDuration(65000), '01:05');
+  assert.equal(formatRecordingDuration(3661000), '1:01:01');
+
+  assert.equal(formatFileSize(0), '0 KB');
+  assert.equal(formatFileSize(512), '1 KB');
+  assert.equal(formatFileSize(2 * 1024 * 1024 + 512 * 1024), '2.5 MB');
+});
+
+test('audioProcessing builds constraints and safely applies track settings', async () => {
+  const {
+    NOISE_SUPPRESSION_STORAGE_KEY,
+    ECHO_CANCELLATION_STORAGE_KEY,
+    readBooleanPref,
+    writeBooleanPref,
+    buildAudioConstraints,
+    applyAudioConstraintsToTrack,
+  } = await import('../client/src/utils/audioProcessing.js');
+
+  assert.equal(NOISE_SUPPRESSION_STORAGE_KEY, 'videomeet:noise-suppression');
+  assert.equal(ECHO_CANCELLATION_STORAGE_KEY, 'videomeet:echo-cancellation');
+
+  assert.deepEqual(
+    buildAudioConstraints({ deviceId: 'mic-1', noiseSuppression: false, echoCancellation: true }),
+    {
+      deviceId: { exact: 'mic-1' },
+      noiseSuppression: false,
+      echoCancellation: true,
+    },
+  );
+
+  assert.deepEqual(
+    buildAudioConstraints({ noiseSuppression: true, echoCancellation: false }),
+    {
+      noiseSuppression: true,
+      echoCancellation: false,
+    },
+  );
+
+  let applied = null;
+  const okTrack = {
+    applyConstraints: async (constraints) => {
+      applied = constraints;
+    },
+  };
+  assert.equal(
+    await applyAudioConstraintsToTrack(okTrack, { noiseSuppression: false, echoCancellation: true }),
+    true,
+  );
+  assert.deepEqual(applied, { noiseSuppression: false, echoCancellation: true });
+
+  const failingTrack = {
+    applyConstraints: async () => {
+      throw new Error('Constraint not supported');
+    },
+  };
+  assert.equal(
+    await applyAudioConstraintsToTrack(failingTrack, { noiseSuppression: true, echoCancellation: false }),
+    false,
+  );
+  assert.equal(
+    await applyAudioConstraintsToTrack(null, { noiseSuppression: true, echoCancellation: true }),
+    false,
+  );
+
+  assert.equal(readBooleanPref(NOISE_SUPPRESSION_STORAGE_KEY, true), true);
+  assert.equal(readBooleanPref(ECHO_CANCELLATION_STORAGE_KEY, false), false);
+  assert.doesNotThrow(() => writeBooleanPref(NOISE_SUPPRESSION_STORAGE_KEY, false));
+});
+
+test('soundboard exports effects catalog and handles unavailable AudioContext safely', async () => {
+  const {
+    SOUNDBOARD_MUTED_STORAGE_KEY,
+    SOUNDBOARD_EFFECTS,
+    getSoundEffectMeta,
+    playSoundEffect,
+  } = await import('../client/src/utils/soundboard.js');
+
+  assert.equal(SOUNDBOARD_MUTED_STORAGE_KEY, 'videomeet:soundboard-muted');
+  assert.deepEqual(
+    SOUNDBOARD_EFFECTS.map((item) => item.id),
+    ['applause', 'ba-dum-tss', 'chime', 'tada'],
+  );
+  assert.equal(getSoundEffectMeta('applause')?.label, 'Applause');
+  assert.equal(getSoundEffectMeta('ba-dum-tss')?.label, 'Ba-dum-tss');
+  assert.equal(getSoundEffectMeta('chime')?.label, 'Celebration');
+  assert.equal(getSoundEffectMeta('unknown'), null);
+  assert.equal(playSoundEffect('applause'), false);
+  assert.equal(playSoundEffect('unknown'), false);
+});

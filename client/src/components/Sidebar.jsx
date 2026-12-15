@@ -1,4 +1,4 @@
-import React, { useState, useContext } from 'react';
+import React, { useState, useContext, useEffect, useRef } from 'react';
 import {
   Close,
   Assignment,
@@ -11,9 +11,16 @@ import {
   Phone,
   PhoneDisabled,
   Refresh,
+  Send,
+  FiberManualRecord,
+  Stop,
+  SaveAlt,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
+import AudioProcessingControls from './AudioProcessingControls';
+import BreakoutRoomsPanel from './BreakoutRoomsPanel';
+import { formatRecordingDuration, formatFileSize } from '../utils/meetingRecorder';
 
 const connectionLabel = (state) => {
   if (state === 'connected') return 'Connected';
@@ -21,6 +28,13 @@ const connectionLabel = (state) => {
   if (state === 'failed') return 'Connection issue';
   if (state === 'calling') return 'Ringing…';
   return 'Connecting…';
+};
+
+const formatMessageTime = (isoString) => {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
 
 const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
@@ -32,6 +46,8 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
     videoEnabled,
     isSharingScreen,
     roomId,
+    mainRoomId,
+    breakoutState,
     roomParticipants,
     call,
     callAccepted,
@@ -49,9 +65,37 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
     selectedVideoId,
     switchAudioDevice,
     switchVideoDevice,
+    chatMessages,
+    unreadChatCount,
+    sendChatMessage,
+    markChatRead,
+    isRecording,
+    recordingSupported,
+    recordings,
+    startRecording,
+    stopRecording,
+    deleteRecording,
   } = useContext(SocketContext);
 
   const [idToCall, setIdToCall] = useState('');
+  const [chatDraft, setChatDraft] = useState('');
+  const chatEndRef = useRef(null);
+
+  useEffect(() => {
+    if (activeTab === 'chat') {
+      markChatRead();
+      if (chatEndRef.current && typeof chatEndRef.current.scrollIntoView === 'function') {
+        chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }
+    }
+  }, [activeTab, chatMessages.length, markChatRead]);
+
+  const handleSendChat = (event) => {
+    event.preventDefault();
+    if (sendChatMessage(chatDraft)) {
+      setChatDraft('');
+    }
+  };
 
   const participants = [
     {
@@ -91,12 +135,32 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'chat'}
+            className={`vm-tab ${activeTab === 'chat' ? 'vm-tab--active' : ''}`}
+            onClick={() => onChangeTab('chat')}
+          >
+            {unreadChatCount > 0 ? `Chat (${unreadChatCount})` : 'Chat'}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'participants'}
             className={`vm-tab ${activeTab === 'participants' ? 'vm-tab--active' : ''}`}
             onClick={() => onChangeTab('participants')}
           >
-            Participants ({participants.length})
+            People ({participants.length})
           </button>
+          {(mainRoomId || roomId) && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'breakout'}
+              className={`vm-tab ${activeTab === 'breakout' ? 'vm-tab--active' : ''}`}
+              onClick={() => onChangeTab('breakout')}
+            >
+              {breakoutState?.active ? `Breakout (${breakoutState.rooms.length})` : 'Breakout'}
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -104,7 +168,7 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
             className={`vm-tab ${activeTab === 'details' ? 'vm-tab--active' : ''}`}
             onClick={() => onChangeTab('details')}
           >
-            Details &amp; Call
+            Devices
           </button>
         </div>
         <button
@@ -117,16 +181,64 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
         </button>
       </div>
 
-      <div className="vm-drawer-body">
+      <div className={`vm-drawer-body ${activeTab === 'chat' ? 'vm-drawer-body--chat' : ''}`}>
         {children}
 
-        {activeTab === 'participants' ? (
+        {activeTab === 'chat' ? (
+          <div className="vm-chat-panel">
+            <div className="vm-chat-feed" role="log" aria-live="polite" aria-label="Meeting chat messages">
+              {chatMessages.length === 0 ? (
+                <div className="vm-chat-empty">
+                  <div className="vm-section-title">In-call chat</div>
+                  <p className="vm-section-desc" style={{ marginBottom: 0 }}>
+                    Messages sent here are visible to everyone currently in this meeting.
+                  </p>
+                </div>
+              ) : (
+                chatMessages.map((msg) => {
+                  const isSelf = msg.senderId === me;
+                  return (
+                    <div key={msg.id} className={`vm-chat-msg ${isSelf ? 'vm-chat-msg--self' : ''}`}>
+                      <div className="vm-chat-meta">
+                        <span className="vm-chat-sender">{isSelf ? 'You' : (msg.senderName || 'Guest')}</span>
+                        <span className="vm-chat-time vm-tabular">{formatMessageTime(msg.timestamp)}</span>
+                      </div>
+                      <div className="vm-chat-bubble">{msg.text}</div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            <form className="vm-chat-form" onSubmit={handleSendChat}>
+              <input
+                type="text"
+                className="vm-input"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder="Send a message to everyone"
+                aria-label="Chat message"
+                maxLength={1000}
+              />
+              <button
+                type="submit"
+                className="vm-btn vm-btn--primary vm-btn--icon"
+                disabled={!chatDraft.trim()}
+                aria-label="Send message"
+                title="Send message"
+              >
+                <Send fontSize="small" />
+              </button>
+            </form>
+          </div>
+        ) : activeTab === 'participants' ? (
           <>
-            {roomId && (
+            {(mainRoomId || roomId) && (
               <div className="vm-stack">
                 <div className="vm-section-title">Invite others</div>
                 <div className="vm-id-box">
-                  <span className="vm-id-value">{roomId}</span>
+                  <span className="vm-id-value">{mainRoomId || roomId}</span>
                   <button type="button" className="vm-btn vm-btn--secondary" style={{ minHeight: 32, padding: '4px 10px', fontSize: 12 }} onClick={copyInviteLink}>
                     <LinkIcon style={{ fontSize: 15 }} />
                     <span>Copy link</span>
@@ -167,6 +279,8 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
               ))}
             </div>
           </>
+        ) : activeTab === 'breakout' ? (
+          <BreakoutRoomsPanel />
         ) : (
           <>
             <div className="vm-stack">
@@ -220,8 +334,68 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
             </div>
 
             <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
+              <div className="vm-section-title" style={{ marginBottom: 10 }}>Audio processing</div>
+              <AudioProcessingControls compact />
+            </div>
+
+            <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
               <div className="vm-section-title" style={{ marginBottom: 10 }}>Video effects</div>
               <VideoEffectsControls compact />
+            </div>
+
+            <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
+              <div className="vm-section-title">Local recordings</div>
+              <p className="vm-section-desc">
+                Record the meeting video and audio directly in your browser and save as a WebM file.
+              </p>
+              <div className="vm-stack">
+                <button
+                  type="button"
+                  className={`vm-btn ${isRecording ? 'vm-btn--danger' : 'vm-btn--secondary'} vm-btn--full`}
+                  disabled={!recordingSupported}
+                  onClick={isRecording ? stopRecording : startRecording}
+                >
+                  {isRecording ? <Stop fontSize="small" /> : <FiberManualRecord fontSize="small" style={{ color: 'var(--danger-text)' }} />}
+                  <span>{isRecording ? 'Stop and save recording' : 'Start recording'}</span>
+                </button>
+
+                {recordings.length > 0 && (
+                  <div className="vm-participant-list">
+                    {recordings.map((rec) => (
+                      <div key={rec.id} className="vm-recording-row">
+                        <div className="vm-participant-info">
+                          <span className="vm-participant-title">{rec.filename}</span>
+                          <span className="vm-participant-sub vm-tabular">
+                            {formatRecordingDuration(rec.durationMs)} · {formatFileSize(rec.sizeBytes)}
+                          </span>
+                        </div>
+                        <div className="vm-participant-icons">
+                          <a
+                            href={rec.url}
+                            download={rec.filename}
+                            className="vm-btn vm-btn--secondary vm-btn--icon"
+                            style={{ width: 32, minHeight: 32, textDecoration: 'none' }}
+                            title={`Download ${rec.filename}`}
+                            aria-label={`Download ${rec.filename}`}
+                          >
+                            <SaveAlt style={{ fontSize: 16 }} />
+                          </a>
+                          <button
+                            type="button"
+                            className="vm-btn vm-btn--ghost vm-btn--icon"
+                            style={{ width: 32, minHeight: 32 }}
+                            onClick={() => deleteRecording(rec.id)}
+                            title="Remove recording"
+                            aria-label={`Remove ${rec.filename}`}
+                          >
+                            <Close style={{ fontSize: 16 }} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>

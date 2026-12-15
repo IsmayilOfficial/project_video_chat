@@ -2,6 +2,19 @@ import React, { createContext, useState, useRef, useEffect, useCallback } from '
 import { io } from 'socket.io-client';
 import Peer from 'simple-peer';
 import { createVideoEffectsProcessor } from './utils/videoEffects';
+import { createMeetingRecorder } from './utils/meetingRecorder';
+import {
+  NOISE_SUPPRESSION_STORAGE_KEY,
+  ECHO_CANCELLATION_STORAGE_KEY,
+  readBooleanPref,
+  writeBooleanPref,
+  buildAudioConstraints,
+  applyAudioConstraintsToTrack,
+} from './utils/audioProcessing';
+import {
+  SOUNDBOARD_MUTED_STORAGE_KEY,
+  playSoundEffect,
+} from './utils/soundboard';
 
 const SocketContext = createContext();
 
@@ -88,16 +101,31 @@ const ContextProvider = ({ children }) => {
 
   const [roomParticipants, setRoomParticipants] = useState([]);
   const [roomId, setRoomId] = useState(initialRoom);
+  const [mainRoomId, setMainRoomId] = useState(initialRoom);
+  const [breakoutState, setBreakoutState] = useState(null);
+  const [activeBreakoutRoom, setActiveBreakoutRoom] = useState(null);
+  const [breakoutAnnouncement, setBreakoutAnnouncement] = useState(null);
   const [joinedRoom, setJoinedRoom] = useState(false);
   const [pinnedId, setPinnedId] = useState(null);
   const [meetingStartedAt, setMeetingStartedAt] = useState(null);
   const [toast, setToast] = useState(null);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingStartedAt, setRecordingStartedAt] = useState(null);
+  const [recordings, setRecordings] = useState([]);
+  const [recordingSupported] = useState(() => typeof MediaRecorder !== 'undefined');
+  const [reactions, setReactions] = useState([]);
 
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
   const [backgroundBlur, setBackgroundBlurState] = useState(() => readStorage('videomeet:bg-blur', 'off'));
   const [videoFilter, setVideoFilterState] = useState(() => readStorage('videomeet:video-filter', 'none'));
+  const [noiseSuppression, setNoiseSuppressionState] = useState(() => readBooleanPref(NOISE_SUPPRESSION_STORAGE_KEY, true));
+  const [echoCancellation, setEchoCancellationState] = useState(() => readBooleanPref(ECHO_CANCELLATION_STORAGE_KEY, true));
+  const [soundboardMuted, setSoundboardMutedState] = useState(() => readBooleanPref(SOUNDBOARD_MUTED_STORAGE_KEY, false));
+  const [lastSoundEvent, setLastSoundEvent] = useState(null);
   const [name, setNameState] = useState(readSavedName);
   const [call, setCall] = useState({});
   const [me, setMe] = useState('');
@@ -117,13 +145,33 @@ const ContextProvider = ({ children }) => {
   const roomReconnectTimers = useRef({});
   const roomReconnectCounts = useRef({});
   const roomIdRef = useRef('');
+  const mainRoomIdRef = useRef(initialRoom);
+  const activeBreakoutRoomRef = useRef(null);
   const meRef = useRef('');
   const audioEnabledRef = useRef(audioEnabled);
   const videoEnabledRef = useRef(videoEnabled);
   const sharingRef = useRef(isSharingScreen);
   const blurRef = useRef(backgroundBlur);
   const filterRef = useRef(videoFilter);
+  const noiseSuppressionRef = useRef(noiseSuppression);
+  const echoCancellationRef = useRef(echoCancellation);
+  const soundboardMutedRef = useRef(soundboardMuted);
   const toastTimerRef = useRef(null);
+  const isChatOpenRef = useRef(false);
+  const seenMessageIdsRef = useRef(new Set());
+  const seenReactionIdsRef = useRef(new Set());
+  const seenSoundIdsRef = useRef(new Set());
+  const reactionTimersRef = useRef(new Map());
+  const recorderRef = useRef(null);
+  const recordingsRef = useRef([]);
+  const previewStreamRef = useRef(null);
+  const remoteStreamRef = useRef(null);
+  const roomParticipantsRef = useRef([]);
+  const remoteMediaStateRef = useRef(remoteMediaState);
+  const pinnedIdRef = useRef(null);
+  const callRef = useRef({});
+  const callActiveRef = useRef(false);
+  const stopScreenShareRef = useRef(() => {});
 
   nameRef.current = name;
   audioEnabledRef.current = audioEnabled;
@@ -131,6 +179,17 @@ const ContextProvider = ({ children }) => {
   sharingRef.current = isSharingScreen;
   blurRef.current = backgroundBlur;
   filterRef.current = videoFilter;
+  noiseSuppressionRef.current = noiseSuppression;
+  echoCancellationRef.current = echoCancellation;
+  soundboardMutedRef.current = soundboardMuted;
+  recordingsRef.current = recordings;
+  previewStreamRef.current = previewStream;
+  remoteStreamRef.current = remoteStream;
+  roomParticipantsRef.current = roomParticipants;
+  remoteMediaStateRef.current = remoteMediaState;
+  pinnedIdRef.current = pinnedId;
+  callRef.current = call;
+  callActiveRef.current = Boolean((callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') && !callEnded);
 
   const showToast = useCallback((message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -141,6 +200,152 @@ const ContextProvider = ({ children }) => {
   const setName = useCallback((nextName) => {
     setNameState(nextName);
     writeSavedName(nextName);
+  }, []);
+
+  const clearChat = useCallback(() => {
+    seenMessageIdsRef.current.clear();
+    setChatMessages([]);
+    setUnreadChatCount(0);
+  }, []);
+
+  const clearReactions = useCallback(() => {
+    reactionTimersRef.current.forEach((timerId) => clearTimeout(timerId));
+    reactionTimersRef.current.clear();
+    seenReactionIdsRef.current.clear();
+    setReactions([]);
+  }, []);
+
+  const setChatOpen = useCallback((isOpen) => {
+    isChatOpenRef.current = Boolean(isOpen);
+    if (isOpen) setUnreadChatCount(0);
+  }, []);
+
+  const markChatRead = useCallback(() => {
+    setUnreadChatCount(0);
+  }, []);
+
+  const stopRecording = useCallback(() => {
+    if (recorderRef.current) {
+      recorderRef.current.stop();
+    }
+  }, []);
+
+  const startRecording = useCallback(() => {
+    if (recorderRef.current) return;
+    if (typeof MediaRecorder === 'undefined') {
+      const msg = 'Browser recording (MediaRecorder) is not supported in this browser.';
+      setMediaError(msg);
+      showToast('Recording unsupported in this browser', 'error');
+      return;
+    }
+
+    const triggerBlobDownload = (url, filename) => {
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+      } catch (e) {
+        // Fallback link remains available inside the drawer Recordings list
+      }
+    };
+
+    const getParticipants = () => {
+      const entries = [
+        {
+          id: 'local',
+          label: nameRef.current ? `${nameRef.current} (You)` : 'You',
+          videoStream: previewStreamRef.current,
+          audioStream: localStreamRef.current,
+          videoEnabled: videoEnabledRef.current || sharingRef.current,
+          isSharingScreen: sharingRef.current,
+          isSpotlight: pinnedIdRef.current === 'local',
+          mirrored: true,
+        },
+      ];
+
+      if (callActiveRef.current) {
+        entries.push({
+          id: 'direct-remote',
+          label: callRef.current?.name || 'Participant',
+          videoStream: remoteStreamRef.current,
+          audioStream: remoteStreamRef.current,
+          videoEnabled: remoteMediaStateRef.current.videoEnabled,
+          isSharingScreen: remoteMediaStateRef.current.isSharingScreen,
+          isSpotlight: pinnedIdRef.current === 'direct-remote' || remoteMediaStateRef.current.isSharingScreen,
+          mirrored: false,
+        });
+      }
+
+      roomParticipantsRef.current.forEach((participant) => {
+        entries.push({
+          id: participant.id,
+          label: participant.name || 'Participant',
+          videoStream: participant.stream || null,
+          audioStream: participant.stream || null,
+          videoEnabled: participant.videoEnabled !== undefined ? participant.videoEnabled : true,
+          isSharingScreen: Boolean(participant.isSharingScreen),
+          isSpotlight: pinnedIdRef.current === participant.id || Boolean(participant.isSharingScreen),
+          mirrored: false,
+        });
+      });
+
+      return entries;
+    };
+
+    try {
+      const recorder = createMeetingRecorder({
+        getParticipants,
+        roomLabel: roomIdRef.current || callRef.current?.name || 'meeting',
+        onStop: ({ blob, filename, mimeType, sizeBytes, durationMs, createdAt }) => {
+          recorderRef.current = null;
+          setIsRecording(false);
+          setRecordingStartedAt(null);
+          if (blob && blob.size > 0) {
+            const url = URL.createObjectURL(blob);
+            const item = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              url,
+              filename,
+              mimeType,
+              sizeBytes,
+              durationMs,
+              createdAt,
+            };
+            setRecordings((prev) => [item, ...prev]);
+            triggerBlobDownload(url, filename);
+            showToast(`Recording saved (${filename})`, 'success');
+          }
+        },
+        onError: (err) => {
+          recorderRef.current = null;
+          setIsRecording(false);
+          setRecordingStartedAt(null);
+          setMediaError(err?.message || 'Unable to complete meeting recording.');
+          showToast('Recording stopped due to an error', 'error');
+        },
+      });
+      recorderRef.current = recorder;
+      setIsRecording(true);
+      setRecordingStartedAt(recorder.startedAt);
+      showToast('Recording started', 'info');
+    } catch (error) {
+      setMediaError(error?.message || 'Unable to start browser recording.');
+      showToast('Could not start recording', 'error');
+    }
+  }, [showToast]);
+
+  const deleteRecording = useCallback((recordingId) => {
+    setRecordings((prev) => {
+      const target = prev.find((item) => item.id === recordingId);
+      if (target && target.url) {
+        try { URL.revokeObjectURL(target.url); } catch (e) { /* ignore */ }
+      }
+      return prev.filter((item) => item.id !== recordingId);
+    });
   }, []);
 
   const refreshDevices = useCallback(async () => {
@@ -183,17 +388,36 @@ const ContextProvider = ({ children }) => {
     }
   }, []);
 
+  const applyTrackReplacement = useCallback((peer, oldTrack, newTrack, targetStream) => {
+    if (!peer || peer.destroyed || !newTrack || !targetStream) return;
+    const senders = peer._pc && typeof peer._pc.getSenders === 'function' ? peer._pc.getSenders() : [];
+    const hasSender = oldTrack && senders.some((sender) => sender.track === oldTrack);
+    if (hasSender) {
+      try {
+        peer.replaceTrack(oldTrack, newTrack, targetStream);
+        return;
+      } catch (e) {
+        // Fall back to addTrack below
+      }
+    }
+    try {
+      peer.addTrack(newTrack, targetStream);
+    } catch (e) {
+      // Ignore if peer cannot accept track yet
+    }
+  }, []);
+
   const replaceTrackInPeers = useCallback((oldTrack, newTrack, targetStream) => {
-    if (!oldTrack || !newTrack || !targetStream) return;
+    if (!newTrack || !targetStream) return;
     if (connectionRef.current && !connectionRef.current.destroyed) {
-      try { connectionRef.current.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+      applyTrackReplacement(connectionRef.current, oldTrack, newTrack, targetStream);
     }
     Object.values(roomPeers.current).forEach((peer) => {
       if (peer && !peer.destroyed) {
-        try { peer.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+        applyTrackReplacement(peer, oldTrack, newTrack, targetStream);
       }
     });
-  }, []);
+  }, [applyTrackReplacement]);
 
   const syncVideoEffects = useCallback((nextBlur, nextFilter, sourceStreamOverride = null) => {
     const rawStream = sourceStreamOverride || localStreamRef.current;
@@ -296,7 +520,11 @@ const ContextProvider = ({ children }) => {
     setMediaError('');
     setMediaNotice('');
 
-    const audioConstraint = audioDeviceId ? { deviceId: { exact: audioDeviceId } } : true;
+    const audioConstraint = buildAudioConstraints({
+      deviceId: audioDeviceId,
+      noiseSuppression: noiseSuppressionRef.current,
+      echoCancellation: echoCancellationRef.current,
+    });
     const videoConstraint = videoDeviceId
       ? { deviceId: { exact: videoDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
       : { width: { ideal: 1280 }, height: { ideal: 720 } };
@@ -475,6 +703,14 @@ const ContextProvider = ({ children }) => {
       updateParticipant({ stream: remote, connectionState: 'connected' });
     });
 
+    peer.on('track', (track, remote) => {
+      clearPeerTimer(participantId);
+      roomReconnectCounts.current[participantId] = 0;
+      const tracks = remote && typeof remote.getTracks === 'function' ? remote.getTracks() : [track];
+      const nextStream = new MediaStream(tracks.includes(track) ? tracks : [...tracks, track]);
+      updateParticipant({ stream: nextStream, connectionState: 'connected' });
+    });
+
     peer.on('connect', () => {
       clearPeerTimer(participantId);
       roomReconnectCounts.current[participantId] = 0;
@@ -558,13 +794,18 @@ const ContextProvider = ({ children }) => {
 
     const handleSocketConnect = () => {
       setSocketStatus('connected');
-      if (roomIdRef.current) {
+      const targetMainRoom = mainRoomIdRef.current || roomIdRef.current;
+      if (targetMainRoom) {
         Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
         roomPeers.current = {};
+        roomIdRef.current = targetMainRoom;
+        setRoomId(targetMainRoom);
+        setActiveBreakoutRoom(null);
+        activeBreakoutRoomRef.current = null;
         setRoomParticipants([]);
         setJoinedRoom(false);
         socket.emit('room-join', {
-          roomId: roomIdRef.current,
+          roomId: targetMainRoom,
           name: nameRef.current || 'Guest',
           audioEnabled: audioEnabledRef.current,
           videoEnabled: videoEnabledRef.current,
@@ -619,7 +860,13 @@ const ContextProvider = ({ children }) => {
       setRemoteMediaState({ audioEnabled: true, videoEnabled: true, isSharingScreen: false });
       setCall({});
       setPinnedId((prev) => (prev === 'direct-remote' ? null : prev));
-      if (!roomIdRef.current) setMeetingStartedAt(null);
+      if (!roomIdRef.current) {
+        setMeetingStartedAt(null);
+        clearChat();
+        clearReactions();
+        if (recorderRef.current) recorderRef.current.stop();
+        if (displayStreamRef.current) stopScreenShareRef.current();
+      }
       showToast('Call ended', 'info');
     };
 
@@ -721,9 +968,111 @@ const ContextProvider = ({ children }) => {
         roomIdRef.current = '';
         setJoinedRoom(false);
         setRoomId('');
-        setMeetingStartedAt(null);
+        if (!activePeerId.current) {
+          setMeetingStartedAt(null);
+          clearChat();
+          clearReactions();
+        }
         window.history.replaceState({}, '', window.location.pathname);
       }
+    };
+
+    const handleRoomChatHistory = (history) => {
+      if (!Array.isArray(history)) return;
+      const seen = new Set();
+      const unique = [];
+      history.forEach((msg) => {
+        if (msg && msg.id && !seen.has(msg.id)) {
+          seen.add(msg.id);
+          unique.push(msg);
+        }
+      });
+      seenMessageIdsRef.current = seen;
+      setChatMessages(unique.slice(-200));
+    };
+
+    const handleChatMessage = (message) => {
+      if (!message || !message.id) return;
+      if (seenMessageIdsRef.current.has(message.id)) return;
+      seenMessageIdsRef.current.add(message.id);
+      setChatMessages((current) => [...current, message].slice(-200));
+      if (message.senderId !== meRef.current && !isChatOpenRef.current) {
+        setUnreadChatCount((count) => count + 1);
+      }
+    };
+
+    const handleReactionEvent = (reaction) => {
+      if (!reaction || !reaction.id || !reaction.emoji) return;
+      if (seenReactionIdsRef.current.has(reaction.id)) return;
+      seenReactionIdsRef.current.add(reaction.id);
+
+      const laneOffset = 18 + Math.round(Math.random() * 64);
+      const driftPx = Math.round((Math.random() - 0.5) * 44);
+      const entry = {
+        ...reaction,
+        laneOffset,
+        driftPx,
+      };
+
+      setReactions((current) => [...current.slice(-29), entry]);
+
+      const timerId = setTimeout(() => {
+        reactionTimersRef.current.delete(reaction.id);
+        setReactions((current) => current.filter((item) => item.id !== reaction.id));
+      }, 2200);
+      reactionTimersRef.current.set(reaction.id, timerId);
+    };
+
+    const handleBreakoutState = (nextState) => {
+      if (!mounted) return;
+      setBreakoutState(nextState || null);
+    };
+
+    const handleBreakoutMoved = ({ roomId: nextRoomId, mainRoomId: nextMainRoomId, label, isMainRoom }) => {
+      if (!mounted || !nextRoomId) return;
+      Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
+      Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
+      roomPeers.current = {};
+      roomReconnectCounts.current = {};
+      roomIdRef.current = nextRoomId;
+      if (nextMainRoomId) {
+        mainRoomIdRef.current = nextMainRoomId;
+        setMainRoomId(nextMainRoomId);
+      }
+      setRoomId(nextRoomId);
+      setRoomParticipants([]);
+      setPinnedId(null);
+      clearChat();
+      clearReactions();
+
+      if (isMainRoom) {
+        setActiveBreakoutRoom(null);
+        activeBreakoutRoomRef.current = null;
+        showToast('Returned to main room', 'info');
+      } else {
+        const info = { id: nextRoomId, label: label || 'Breakout Room' };
+        setActiveBreakoutRoom(info);
+        activeBreakoutRoomRef.current = info;
+        showToast(`Joined ${info.label}`, 'info');
+      }
+    };
+
+    const handleBreakoutAnnouncement = (announcement) => {
+      if (!mounted || !announcement || !announcement.text) return;
+      setBreakoutAnnouncement(announcement);
+      showToast(`${announcement.senderName || 'Host'}: ${announcement.text}`, 'info');
+    };
+
+    const handleSoundboardEvent = (soundEvent) => {
+      if (!mounted || !soundEvent || !soundEvent.id || !soundEvent.effect) return;
+      if (seenSoundIdsRef.current.has(soundEvent.id)) return;
+      seenSoundIdsRef.current.add(soundEvent.id);
+      setLastSoundEvent(soundEvent);
+      if (!soundboardMutedRef.current) {
+        playSoundEffect(soundEvent.effect);
+      }
+      const actor = soundEvent.senderId === meRef.current ? 'You' : (soundEvent.senderName || 'Participant');
+      showToast(`${soundEvent.emoji || ''} ${soundEvent.label} (${actor})`.trim(), 'info');
     };
 
     socket.on('me', handleMe);
@@ -733,20 +1082,32 @@ const ContextProvider = ({ children }) => {
     socket.on('callUser', handleIncomingCall);
     socket.on('callAccepted', handleCallAccepted);
     socket.on('call-media-state', handleCallMediaState);
+    socket.on('call-chat-message', handleChatMessage);
+    socket.on('call-reaction', handleReactionEvent);
+    socket.on('call-soundboard', handleSoundboardEvent);
     socket.on('callEnded', handleCallEnded);
     socket.on('call-error', handleCallError);
     socket.on('room-users', handleRoomUsers);
     socket.on('room-user-joined', handleRoomUserJoined);
     socket.on('room-user-renamed', handleRoomUserRenamed);
     socket.on('room-media-state', handleRoomMediaState);
+    socket.on('room-chat-history', handleRoomChatHistory);
+    socket.on('room-chat-message', handleChatMessage);
+    socket.on('room-reaction', handleReactionEvent);
+    socket.on('room-soundboard', handleSoundboardEvent);
     socket.on('room-signal', handleRoomSignal);
     socket.on('room-user-left', handleRoomUserLeft);
     socket.on('room-error', handleRoomError);
+    socket.on('breakout-state', handleBreakoutState);
+    socket.on('breakout-moved', handleBreakoutMoved);
+    socket.on('breakout-announcement', handleBreakoutAnnouncement);
 
     return () => {
       mounted = false;
       if (iceRefreshTimer) clearInterval(iceRefreshTimer);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      reactionTimersRef.current.forEach((timerId) => clearTimeout(timerId));
+      reactionTimersRef.current.clear();
       socket.off('me', handleMe);
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
@@ -754,23 +1115,39 @@ const ContextProvider = ({ children }) => {
       socket.off('callUser', handleIncomingCall);
       socket.off('callAccepted', handleCallAccepted);
       socket.off('call-media-state', handleCallMediaState);
+      socket.off('call-chat-message', handleChatMessage);
+      socket.off('call-reaction', handleReactionEvent);
+      socket.off('call-soundboard', handleSoundboardEvent);
       socket.off('callEnded', handleCallEnded);
       socket.off('call-error', handleCallError);
       socket.off('room-users', handleRoomUsers);
       socket.off('room-user-joined', handleRoomUserJoined);
       socket.off('room-user-renamed', handleRoomUserRenamed);
       socket.off('room-media-state', handleRoomMediaState);
+      socket.off('room-chat-history', handleRoomChatHistory);
+      socket.off('room-chat-message', handleChatMessage);
+      socket.off('room-reaction', handleReactionEvent);
+      socket.off('room-soundboard', handleSoundboardEvent);
       socket.off('room-signal', handleRoomSignal);
       socket.off('room-user-left', handleRoomUserLeft);
       socket.off('room-error', handleRoomError);
+      socket.off('breakout-state', handleBreakoutState);
+      socket.off('breakout-moved', handleBreakoutMoved);
+      socket.off('breakout-announcement', handleBreakoutAnnouncement);
       Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
+      if (recorderRef.current) recorderRef.current.stop();
+      recordingsRef.current.forEach((item) => {
+        if (item.url) {
+          try { URL.revokeObjectURL(item.url); } catch (e) { /* ignore */ }
+        }
+      });
       if (connectionRef.current) connectionRef.current.destroy();
       Object.values(roomPeers.current).forEach((peer) => peer.destroy());
       if (effectsProcessorRef.current) effectsProcessorRef.current.destroy();
       if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
       if (localStreamRef.current) localStreamRef.current.getTracks().forEach((track) => track.stop());
     };
-  }, [acquireMedia, createRoomPeer, fetchIceServers, showToast]);
+  }, [acquireMedia, clearChat, clearReactions, createRoomPeer, fetchIceServers, showToast]);
 
   useEffect(() => {
     if (mediaReady && roomId && roomId !== roomIdRef.current) {
@@ -793,13 +1170,25 @@ const ContextProvider = ({ children }) => {
     Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
     roomPeers.current = {};
     roomIdRef.current = '';
+    mainRoomIdRef.current = '';
+    activeBreakoutRoomRef.current = null;
     setRoomParticipants([]);
     setJoinedRoom(false);
     setRoomId('');
+    setMainRoomId('');
+    setBreakoutState(null);
+    setActiveBreakoutRoom(null);
+    setBreakoutAnnouncement(null);
     setPinnedId(null);
-    if (!activePeerId.current) setMeetingStartedAt(null);
+    if (!activePeerId.current) {
+      setMeetingStartedAt(null);
+      clearChat();
+      clearReactions();
+      if (recorderRef.current) recorderRef.current.stop();
+      if (displayStreamRef.current) stopScreenShareRef.current();
+    }
     window.history.replaceState({}, '', window.location.pathname);
-  }, []);
+  }, [clearChat, clearReactions]);
 
   const joinRoom = useCallback((requestedRoomId) => {
     const cleanId = (requestedRoomId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
@@ -807,12 +1196,18 @@ const ContextProvider = ({ children }) => {
       setMediaError('Enter a valid room name (letters, numbers, hyphens, or underscores).');
       return;
     }
-    if (roomIdRef.current === cleanId) return;
+    if (mainRoomIdRef.current === cleanId && roomIdRef.current) return;
     if (roomIdRef.current && roomIdRef.current !== cleanId) leaveRoom();
     roomIdRef.current = '';
+    mainRoomIdRef.current = cleanId;
+    activeBreakoutRoomRef.current = null;
     setMediaError('');
     setRoomParticipants([]);
     setJoinedRoom(false);
+    setBreakoutState(null);
+    setActiveBreakoutRoom(null);
+    setBreakoutAnnouncement(null);
+    setMainRoomId(cleanId);
     setRoomId(cleanId);
     window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(cleanId)}`);
     if (mediaReady) {
@@ -827,10 +1222,96 @@ const ContextProvider = ({ children }) => {
     }
   }, [leaveRoom, mediaReady]);
 
+  const startBreakoutRooms = useCallback((options = {}) => {
+    if (!mainRoomIdRef.current) return;
+    socket.emit('breakout-start', options);
+  }, []);
+
+  const assignBreakoutParticipant = useCallback((participantId, targetRoomId) => {
+    if (!participantId || !targetRoomId) return;
+    socket.emit('breakout-assign', { participantId, targetRoomId });
+  }, []);
+
+  const joinBreakoutRoom = useCallback((targetRoomId) => {
+    if (!targetRoomId) return;
+    socket.emit('breakout-join', { targetRoomId });
+  }, []);
+
+  const returnToMainRoom = useCallback(() => {
+    socket.emit('breakout-return-main');
+  }, []);
+
+  const updateBreakoutSettings = useCallback((settings = {}) => {
+    socket.emit('breakout-settings', settings);
+  }, []);
+
+  const broadcastBreakoutMessage = useCallback((text) => {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    socket.emit('breakout-broadcast', { text: trimmed });
+    return true;
+  }, []);
+
+  const closeAllBreakoutRooms = useCallback(() => {
+    socket.emit('breakout-close-all');
+  }, []);
+
+  const dismissBreakoutAnnouncement = useCallback(() => {
+    setBreakoutAnnouncement(null);
+  }, []);
+
   const emitMediaState = (next) => {
     if (roomIdRef.current) socket.emit('room-media-state', next);
     if (activePeerId.current) socket.emit('call-media-state', next);
   };
+
+  const sendChatMessage = useCallback((text) => {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return false;
+    if (roomIdRef.current) {
+      socket.emit('room-chat-send', { text: trimmed });
+      return true;
+    }
+    if (activePeerId.current) {
+      socket.emit('call-chat-send', { text: trimmed, name: nameRef.current || 'Guest' });
+      return true;
+    }
+    return false;
+  }, []);
+
+  const sendReaction = useCallback((reaction) => {
+    if (!reaction) return false;
+    if (roomIdRef.current) {
+      socket.emit('room-reaction', { reaction });
+      return true;
+    }
+    if (activePeerId.current) {
+      socket.emit('call-reaction', { reaction, name: nameRef.current || 'Guest' });
+      return true;
+    }
+    return false;
+  }, []);
+
+  const toggleSoundboardMuted = useCallback(() => {
+    const nextMuted = !soundboardMutedRef.current;
+    soundboardMutedRef.current = nextMuted;
+    setSoundboardMutedState(nextMuted);
+    writeBooleanPref(SOUNDBOARD_MUTED_STORAGE_KEY, nextMuted);
+    showToast(nextMuted ? 'Soundboard audio muted' : 'Soundboard audio enabled', 'info');
+  }, [showToast]);
+
+  const sendSoundEffect = useCallback((effectId) => {
+    if (!effectId) return false;
+    if (roomIdRef.current) {
+      socket.emit('room-soundboard', { effect: effectId });
+      return true;
+    }
+    if (activePeerId.current) {
+      socket.emit('call-soundboard', { effect: effectId, name: nameRef.current || 'Guest' });
+      return true;
+    }
+    return false;
+  }, []);
 
   const toggleAudio = async () => {
     const track = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
@@ -856,11 +1337,22 @@ const ContextProvider = ({ children }) => {
     emitMediaState({ videoEnabled: track.enabled });
   };
 
-  const switchAudioDevice = async (deviceId) => {
+  const switchAudioDevice = async (deviceId, processingOverride = null) => {
     setSelectedAudioId(deviceId);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+    const prefs = processingOverride || {
+      noiseSuppression: noiseSuppressionRef.current,
+      echoCancellation: echoCancellationRef.current,
+    };
     try {
-      const nextAudioStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+      const nextAudioStream = await navigator.mediaDevices.getUserMedia({
+        audio: buildAudioConstraints({
+          deviceId,
+          noiseSuppression: prefs.noiseSuppression,
+          echoCancellation: prefs.echoCancellation,
+        }),
+        video: false,
+      });
       const newTrack = nextAudioStream.getAudioTracks()[0];
       const oldTrack = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
       if (newTrack && localStreamRef.current) {
@@ -871,12 +1363,52 @@ const ContextProvider = ({ children }) => {
           oldTrack.stop();
         }
         localStreamRef.current.addTrack(newTrack);
-        showToast('Microphone updated', 'success');
+        if (!processingOverride) showToast('Microphone updated', 'success');
       }
+      return true;
     } catch (error) {
-      showToast('Could not switch microphone', 'error');
+      if (!processingOverride) showToast('Could not switch microphone', 'error');
+      return false;
     }
   };
+
+  const applyAudioProcessing = useCallback(async (nextPrefs, label) => {
+    const updated = {
+      noiseSuppression: nextPrefs.noiseSuppression !== undefined ? Boolean(nextPrefs.noiseSuppression) : noiseSuppressionRef.current,
+      echoCancellation: nextPrefs.echoCancellation !== undefined ? Boolean(nextPrefs.echoCancellation) : echoCancellationRef.current,
+    };
+    setNoiseSuppressionState(updated.noiseSuppression);
+    setEchoCancellationState(updated.echoCancellation);
+    noiseSuppressionRef.current = updated.noiseSuppression;
+    echoCancellationRef.current = updated.echoCancellation;
+    writeBooleanPref(NOISE_SUPPRESSION_STORAGE_KEY, updated.noiseSuppression);
+    writeBooleanPref(ECHO_CANCELLATION_STORAGE_KEY, updated.echoCancellation);
+
+    const audioTrack = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
+    if (audioTrack) {
+      const applied = await applyAudioConstraintsToTrack(audioTrack, updated);
+      if (!applied && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        await switchAudioDevice(selectedAudioId, updated);
+      }
+    }
+    showToast(label, 'success');
+  }, [selectedAudioId, showToast]);
+
+  const toggleNoiseSuppression = useCallback(() => {
+    const nextValue = !noiseSuppressionRef.current;
+    applyAudioProcessing(
+      { noiseSuppression: nextValue },
+      nextValue ? 'Noise suppression enabled' : 'Noise suppression disabled',
+    );
+  }, [applyAudioProcessing]);
+
+  const toggleEchoCancellation = useCallback(() => {
+    const nextValue = !echoCancellationRef.current;
+    applyAudioProcessing(
+      { echoCancellation: nextValue },
+      nextValue ? 'Echo cancellation enabled' : 'Echo cancellation disabled',
+    );
+  }, [applyAudioProcessing]);
 
   const switchVideoDevice = async (deviceId) => {
     setSelectedVideoId(deviceId);
@@ -943,11 +1475,19 @@ const ContextProvider = ({ children }) => {
     emitMediaState({ isSharingScreen: false });
   }, [replaceTrackInPeers]);
 
+  stopScreenShareRef.current = stopScreenShare;
+
   const startScreenShare = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      setMediaError('Screen sharing is not supported by this browser. Use a recent browser over HTTPS.');
+      setMediaError('Screen sharing is not supported by this browser. Use a recent desktop browser over HTTPS.');
+      showToast('Screen sharing unavailable in this browser', 'error');
       return;
     }
+    if (displayStreamRef.current) {
+      stopScreenShare();
+      return;
+    }
+    const requestStartedAt = Date.now();
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const displayTrack = displayStream.getVideoTracks()[0];
@@ -982,7 +1522,16 @@ const ContextProvider = ({ children }) => {
       emitMediaState({ isSharingScreen: true });
       showToast('Screen sharing started', 'success');
     } catch (error) {
-      if (error && error.name !== 'NotAllowedError') {
+      const elapsed = Date.now() - requestStartedAt;
+      const policyBlocked = Boolean(
+        document.featurePolicy
+        && typeof document.featurePolicy.allowsFeature === 'function'
+        && !document.featurePolicy.allowsFeature('display-capture'),
+      );
+      if (isEmbedded && (policyBlocked || error?.name === 'SecurityError' || (error?.name === 'NotAllowedError' && elapsed < 250))) {
+        setMediaNotice('Screen sharing is blocked inside this embedded preview frame. Open VideoMeet in a new tab to share your screen.');
+        showToast('Open in a new tab to share your screen', 'info');
+      } else if (error && error.name !== 'NotAllowedError') {
         setMediaError('Unable to start screen sharing. Check browser permissions and try again.');
       }
     }
@@ -1011,6 +1560,11 @@ const ContextProvider = ({ children }) => {
     peer.on('signal', (data) => socket.emit('answerCall', { signal: data, to: call.from }));
     peer.on('stream', (remote) => {
       setRemoteStream(remote);
+      setDirectPeerState('connected');
+    });
+    peer.on('track', (track, remote) => {
+      const tracks = remote && typeof remote.getTracks === 'function' ? remote.getTracks() : [track];
+      setRemoteStream(new MediaStream(tracks.includes(track) ? tracks : [...tracks, track]));
       setDirectPeerState('connected');
     });
     peer.on('connect', () => setDirectPeerState('connected'));
@@ -1058,6 +1612,11 @@ const ContextProvider = ({ children }) => {
       setRemoteStream(remote);
       setDirectPeerState('connected');
     });
+    peer.on('track', (track, remote) => {
+      const tracks = remote && typeof remote.getTracks === 'function' ? remote.getTracks() : [track];
+      setRemoteStream(new MediaStream(tracks.includes(track) ? tracks : [...tracks, track]));
+      setDirectPeerState('connected');
+    });
     peer.on('connect', () => setDirectPeerState('connected'));
     peer.on('error', () => {
       setDirectPeerState('failed');
@@ -1081,12 +1640,19 @@ const ContextProvider = ({ children }) => {
     setRemoteMediaState({ audioEnabled: true, videoEnabled: true, isSharingScreen: false });
     setCall({});
     setPinnedId((prev) => (prev === 'direct-remote' ? null : prev));
-    if (!roomIdRef.current) setMeetingStartedAt(null);
+    if (!roomIdRef.current) {
+      setMeetingStartedAt(null);
+      clearChat();
+      clearReactions();
+      if (recorderRef.current) recorderRef.current.stop();
+      if (displayStreamRef.current) stopScreenShareRef.current();
+    }
   };
 
   const copyInviteLink = () => {
-    if (!roomId) return;
-    const invite = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+    const targetRoom = mainRoomId || roomId;
+    if (!targetRoom) return;
+    const invite = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(targetRoom)}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(invite)
         .then(() => showToast('Invite link copied to clipboard', 'success'))
@@ -1131,6 +1697,19 @@ const ContextProvider = ({ children }) => {
       switchVideoDevice,
       roomParticipants,
       roomId,
+      mainRoomId,
+      breakoutState,
+      activeBreakoutRoom,
+      breakoutAnnouncement,
+      isRoomHost: Boolean(breakoutState && breakoutState.hostId && breakoutState.hostId === me),
+      startBreakoutRooms,
+      assignBreakoutParticipant,
+      joinBreakoutRoom,
+      returnToMainRoom,
+      updateBreakoutSettings,
+      broadcastBreakoutMessage,
+      closeAllBreakoutRooms,
+      dismissBreakoutAnnouncement,
       joinedRoom,
       joinRoom,
       leaveRoom,
@@ -1159,6 +1738,28 @@ const ContextProvider = ({ children }) => {
       callUser,
       leaveCall,
       answerCall,
+      chatMessages,
+      unreadChatCount,
+      sendChatMessage,
+      setChatOpen,
+      markChatRead,
+      isRecording,
+      recordingStartedAt,
+      recordingSupported,
+      recordings,
+      startRecording,
+      stopRecording,
+      deleteRecording,
+      reactions,
+      sendReaction,
+      soundboardMuted,
+      lastSoundEvent,
+      toggleSoundboardMuted,
+      sendSoundEffect,
+      noiseSuppression,
+      echoCancellation,
+      toggleNoiseSuppression,
+      toggleEchoCancellation,
     }}
     >
       {children}

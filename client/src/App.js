@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { Brightness4, Brightness7, Link as LinkIcon } from '@material-ui/icons';
+import { Brightness4, Brightness7, Link as LinkIcon, FiberManualRecord } from '@material-ui/icons';
 import { SocketContext } from './Context';
 import PreJoinLobby from './components/PreJoinLobby';
 import VideoPlayer from './components/VideoPlayer';
@@ -34,6 +34,8 @@ const App = () => {
   const {
     socketStatus,
     roomId,
+    mainRoomId,
+    activeBreakoutRoom,
     joinedRoom,
     roomParticipants,
     leaveRoom,
@@ -45,6 +47,9 @@ const App = () => {
     meetingStartedAt,
     copyInviteLink,
     toast,
+    setChatOpen,
+    isRecording,
+    recordingStartedAt,
   } = useContext(SocketContext);
 
   const [theme, setTheme] = useState(getInitialTheme);
@@ -63,11 +68,15 @@ const App = () => {
   }, [theme]);
 
   useEffect(() => {
-    if (!meetingStartedAt) return undefined;
+    if (!meetingStartedAt && !recordingStartedAt) return undefined;
     setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [meetingStartedAt]);
+  }, [meetingStartedAt, recordingStartedAt]);
+
+  useEffect(() => {
+    setChatOpen(drawerTab === 'chat');
+  }, [drawerTab, setChatOpen]);
 
   const inMeeting = Boolean(
     roomId
@@ -121,14 +130,29 @@ const App = () => {
           {inMeeting ? (
             <>
               <span className="vm-header-meta-text vm-mono">
-                {roomId ? roomId : (call.name ? `Call · ${call.name}` : 'Direct call')}
+                {(mainRoomId || roomId) ? (mainRoomId || roomId) : (call.name ? `Call · ${call.name}` : 'Direct call')}
               </span>
+              {activeBreakoutRoom && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{activeBreakoutRoom.label}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="vm-tabular">{participantCount} {participantCount === 1 ? 'participant' : 'participants'}</span>
               {meetingStartedAt && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="vm-mono vm-tabular">{formatElapsed(meetingStartedAt, nowMs)}</span>
+                </>
+              )}
+              {isRecording && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="vm-rec-inline vm-mono vm-tabular" role="status">
+                    <FiberManualRecord style={{ fontSize: 10 }} aria-hidden="true" />
+                    <span>Rec {formatElapsed(recordingStartedAt, nowMs)}</span>
+                  </span>
                 </>
               )}
             </>

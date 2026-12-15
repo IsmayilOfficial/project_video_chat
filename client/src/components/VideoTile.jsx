@@ -29,6 +29,7 @@ const VideoTile = ({
   isPinned = false,
   onTogglePin,
   onReconnect,
+  reactions = [],
 }) => {
   const videoRef = useRef(null);
 
@@ -65,6 +66,23 @@ const VideoTile = ({
           <span style={{ fontSize: 13, color: '#94a3b8' }}>
             {!stream && connectionState === 'connecting' ? 'Connecting media…' : 'Camera off'}
           </span>
+        </div>
+      )}
+
+      {reactions.length > 0 && (
+        <div className="vm-tile-reactions" aria-hidden="true">
+          {reactions.map((item) => (
+            <span
+              key={item.id}
+              className="vm-floating-reaction"
+              style={{
+                left: `${item.laneOffset}%`,
+                '--vm-drift': `${item.driftPx}px`,
+              }}
+            >
+              {item.emoji}
+            </span>
+          ))}
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { Link as LinkIcon, Refresh, OpenInNew, Close } from '@material-ui/icons';
+import { Link as LinkIcon, Refresh, OpenInNew, Close, ScreenShare, StopScreenShare, CallSplit, ExitToApp, Announcement } from '@material-ui/icons';
 import { SocketContext } from '../Context';
 import VideoTile from './VideoTile';
 
@@ -23,14 +23,37 @@ const VideoPlayer = () => {
     audioEnabled,
     videoEnabled,
     isSharingScreen,
+    stopScreenShare,
     pinnedId,
     setPinnedId,
     reconnectRoomPeer,
     copyInviteLink,
     acquireMedia,
+    me,
+    reactions,
+    breakoutState,
+    activeBreakoutRoom,
+    breakoutAnnouncement,
+    isRoomHost,
+    joinBreakoutRoom,
+    returnToMainRoom,
+    closeAllBreakoutRooms,
+    dismissBreakoutAnnouncement,
   } = useContext(SocketContext);
 
+  const assignedBreakoutRoom = breakoutState?.active
+    ? breakoutState.rooms.find((r) => r.assignedIds.includes(me))
+    : null;
+  const hostName = breakoutState?.participants?.find((p) => p.id === breakoutState?.hostId)?.name || 'Host';
+
   const tiles = [];
+
+  const getTileReactions = (tileId) => {
+    if (!reactions || reactions.length === 0) return [];
+    if (tileId === 'local') return reactions.filter((r) => r.senderId === me);
+    if (tileId === 'direct-remote') return reactions.filter((r) => r.senderId !== me);
+    return reactions.filter((r) => r.senderId === tileId);
+  };
 
   tiles.push({
     id: 'local',
@@ -42,6 +65,7 @@ const VideoPlayer = () => {
     videoEnabled,
     isSharingScreen,
     connectionState: 'connected',
+    reactions: getTileReactions('local'),
   });
 
   if ((callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') && !callEnded) {
@@ -55,6 +79,7 @@ const VideoPlayer = () => {
       videoEnabled: remoteMediaState.videoEnabled,
       isSharingScreen: remoteMediaState.isSharingScreen,
       connectionState: remoteStream ? 'connected' : (directPeerState === 'idle' ? 'connecting' : directPeerState),
+      reactions: getTileReactions('direct-remote'),
     });
   }
 
@@ -70,6 +95,7 @@ const VideoPlayer = () => {
       isSharingScreen: Boolean(participant.isSharingScreen),
       connectionState: participant.connectionState || (participant.stream ? 'connected' : 'connecting'),
       onReconnect: () => reconnectRoomPeer(participant.id),
+      reactions: getTileReactions(participant.id),
     });
   });
 
@@ -88,8 +114,8 @@ const VideoPlayer = () => {
     : (tiles.length === 2 ? 'vm-video-grid vm-video-grid--duo' : 'vm-video-grid');
 
   return (
-    <section className={`vm-stage ${spotlightTile ? 'vm-stage--spotlight' : ''}`} aria-label="Meeting video stage">
-      {(mediaError || mediaNotice) && !spotlightTile && (
+    <section className="vm-stage" aria-label="Meeting video stage">
+      {(mediaError || mediaNotice) && (
         <div className={`vm-alert ${mediaError ? 'vm-alert--error' : 'vm-alert--warning'}`} role="status">
           <span>{mediaError || mediaNotice}</span>
           <div className="vm-row" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
@@ -122,8 +148,117 @@ const VideoPlayer = () => {
         </div>
       )}
 
+      {isSharingScreen && (
+        <div className="vm-alert vm-alert--info" role="status">
+          <div className="vm-row" style={{ gap: 8 }}>
+            <ScreenShare fontSize="small" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <span>You are sharing your screen with everyone in this meeting.</span>
+          </div>
+          <button
+            type="button"
+            className="vm-btn vm-btn--danger"
+            style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+            onClick={stopScreenShare}
+          >
+            <StopScreenShare style={{ fontSize: 15 }} />
+            <span>Stop sharing</span>
+          </button>
+        </div>
+      )}
+
+      {activeBreakoutRoom && (
+        <div className="vm-alert vm-alert--info" role="status">
+          <div className="vm-row" style={{ gap: 8 }}>
+            <CallSplit fontSize="small" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <span>
+              <strong>{activeBreakoutRoom.label}</strong>
+              <span aria-hidden="true"> · </span>
+              <span>Host: {isRoomHost ? 'You' : hostName}</span>
+            </span>
+          </div>
+          <div className="vm-row" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
+            {(isRoomHost || breakoutState?.allowSelfSwitch) && (
+              <button
+                type="button"
+                className="vm-btn vm-btn--secondary"
+                style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+                onClick={returnToMainRoom}
+              >
+                <ExitToApp style={{ fontSize: 15 }} />
+                <span>Return to main room</span>
+              </button>
+            )}
+            {isRoomHost && (
+              <button
+                type="button"
+                className="vm-btn vm-btn--danger"
+                style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+                onClick={closeAllBreakoutRooms}
+              >
+                <Close style={{ fontSize: 15 }} />
+                <span>Close all rooms</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!activeBreakoutRoom && breakoutState?.active && (
+        <div className="vm-alert vm-alert--info" role="status">
+          <div className="vm-row" style={{ gap: 8 }}>
+            <CallSplit fontSize="small" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <span>
+              Breakout rooms are open · You are in the main room
+            </span>
+          </div>
+          <div className="vm-row" style={{ flexShrink: 0, flexWrap: 'wrap' }}>
+            {!isRoomHost && assignedBreakoutRoom && (
+              <button
+                type="button"
+                className="vm-btn vm-btn--primary"
+                style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+                onClick={() => joinBreakoutRoom(assignedBreakoutRoom.id)}
+              >
+                <span>Join {assignedBreakoutRoom.label}</span>
+              </button>
+            )}
+            {isRoomHost && (
+              <button
+                type="button"
+                className="vm-btn vm-btn--danger"
+                style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+                onClick={closeAllBreakoutRooms}
+              >
+                <Close style={{ fontSize: 15 }} />
+                <span>Bring everyone back</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {breakoutAnnouncement && (
+        <div className="vm-alert vm-alert--warning" role="status" style={{ alignItems: 'center' }}>
+          <div className="vm-row" style={{ gap: 8 }}>
+            <Announcement fontSize="small" style={{ flexShrink: 0 }} />
+            <span>
+              <strong>{breakoutAnnouncement.senderName}:</strong> {breakoutAnnouncement.text}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="vm-btn vm-btn--ghost vm-btn--icon"
+            style={{ width: 32, minHeight: 32 }}
+            onClick={dismissBreakoutAnnouncement}
+            aria-label="Dismiss host announcement"
+          >
+            <Close style={{ fontSize: 16 }} />
+          </button>
+        </div>
+      )}
+
       {spotlightTile ? (
-        <>
+        <div className="vm-spotlight-layout">
           <div className="vm-spotlight-main">
             <VideoTile
               {...spotlightTile}
@@ -143,7 +278,7 @@ const VideoPlayer = () => {
               ))}
             </div>
           )}
-        </>
+        </div>
       ) : (
         <>
           <div className={gridClass}>
@@ -161,10 +296,16 @@ const VideoPlayer = () => {
             <div className="vm-alert" style={{ maxWidth: 860, width: '100%', margin: '0 auto', alignItems: 'center', background: 'var(--bg-surface)' }}>
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>
-                  {joinedRoom ? 'Waiting for others to join this room' : `Joining room ${roomId}…`}
+                  {activeBreakoutRoom
+                    ? `Waiting for participants in ${activeBreakoutRoom.label}`
+                    : (breakoutState?.active
+                      ? 'Participants are in breakout rooms'
+                      : (joinedRoom ? 'Waiting for others to join this room' : `Joining room ${roomId}…`))}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Share the invite link so participants connect automatically over peer-to-peer WebRTC.
+                  {activeBreakoutRoom
+                    ? 'Chat, video, and reactions in this sub-room stay isolated from other breakout rooms.'
+                    : 'Share the invite link so participants connect automatically over peer-to-peer WebRTC.'}
                 </div>
               </div>
               <button type="button" className="vm-btn vm-btn--secondary" onClick={copyInviteLink}>

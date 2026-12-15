@@ -9,12 +9,30 @@ import {
   ScreenShare,
   StopScreenShare,
   Link as LinkIcon,
+  ChatBubbleOutline,
   People,
   Settings,
   CallEnd,
+  FiberManualRecord,
+  Stop,
+  EmojiEmotions,
+  GraphicEq,
+  CallSplit,
+  MusicNote,
+  VolumeUp,
+  VolumeOff,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
+import AudioProcessingControls from './AudioProcessingControls';
+import { formatRecordingDuration } from '../utils/meetingRecorder';
+import { SOUNDBOARD_EFFECTS } from '../utils/soundboard';
+
+const REACTION_OPTIONS = [
+  { id: 'thumbs-up', emoji: '👍', label: 'Thumbs up' },
+  { id: 'heart', emoji: '❤️', label: 'Heart' },
+  { id: 'clap', emoji: '👏', label: 'Clap' },
+];
 
 const MeetingControls = ({
   drawerTab,
@@ -34,23 +52,64 @@ const MeetingControls = ({
     startScreenShare,
     stopScreenShare,
     roomId,
+    mainRoomId,
+    breakoutState,
     copyInviteLink,
     turnEnabled,
+    unreadChatCount,
+    isRecording,
+    recordingStartedAt,
+    recordingSupported,
+    startRecording,
+    stopRecording,
+    sendReaction,
+    soundboardMuted,
+    lastSoundEvent,
+    toggleSoundboardMuted,
+    sendSoundEffect,
   } = useContext(SocketContext);
 
   const [effectsOpen, setEffectsOpen] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [audioPrefsOpen, setAudioPrefsOpen] = useState(false);
+  const [soundboardOpen, setSoundboardOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
   const popoverWrapRef = useRef(null);
+  const reactionsWrapRef = useRef(null);
+  const audioPrefsWrapRef = useRef(null);
+  const soundboardWrapRef = useRef(null);
 
   const hasActiveEffect = backgroundBlur !== 'off' || videoFilter !== 'none';
 
   useEffect(() => {
-    if (!effectsOpen) return undefined;
+    if (!isRecording) return undefined;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isRecording]);
+
+  useEffect(() => {
+    if (!effectsOpen && !reactionsOpen && !audioPrefsOpen && !soundboardOpen) return undefined;
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setEffectsOpen(false);
+      if (event.key === 'Escape') {
+        setEffectsOpen(false);
+        setReactionsOpen(false);
+        setAudioPrefsOpen(false);
+        setSoundboardOpen(false);
+      }
     };
     const handlePointerDown = (event) => {
-      if (popoverWrapRef.current && !popoverWrapRef.current.contains(event.target)) {
+      if (effectsOpen && popoverWrapRef.current && !popoverWrapRef.current.contains(event.target)) {
         setEffectsOpen(false);
+      }
+      if (reactionsOpen && reactionsWrapRef.current && !reactionsWrapRef.current.contains(event.target)) {
+        setReactionsOpen(false);
+      }
+      if (audioPrefsOpen && audioPrefsWrapRef.current && !audioPrefsWrapRef.current.contains(event.target)) {
+        setAudioPrefsOpen(false);
+      }
+      if (soundboardOpen && soundboardWrapRef.current && !soundboardWrapRef.current.contains(event.target)) {
+        setSoundboardOpen(false);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -59,7 +118,7 @@ const MeetingControls = ({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [effectsOpen]);
+  }, [effectsOpen, reactionsOpen, audioPrefsOpen, soundboardOpen]);
 
   return (
     <footer className="vm-controls-bar" aria-label="Meeting controls">
@@ -78,6 +137,41 @@ const MeetingControls = ({
           {audioEnabled ? <Mic fontSize="small" /> : <MicOff fontSize="small" />}
           <span className="vm-ctrl-label">{audioEnabled ? 'Mute' : (stream ? 'Unmute' : 'Enable mic')}</span>
         </button>
+
+        <div className="vm-effects-popover-wrap" ref={audioPrefsWrapRef}>
+          {audioPrefsOpen && (
+            <div className="vm-effects-popover" role="dialog" aria-label="Audio noise suppression and echo cancellation">
+              <div className="vm-effects-popover-head">
+                <span className="vm-section-title" style={{ margin: 0 }}>Audio settings</span>
+                <button
+                  type="button"
+                  className="vm-btn vm-btn--ghost vm-btn--icon"
+                  style={{ width: 32, minHeight: 32 }}
+                  onClick={() => setAudioPrefsOpen(false)}
+                  aria-label="Close audio settings"
+                >
+                  <Close style={{ fontSize: 16 }} />
+                </button>
+              </div>
+              <AudioProcessingControls compact />
+            </div>
+          )}
+          <button
+            type="button"
+            className={`vm-ctrl-btn ${audioPrefsOpen ? 'vm-ctrl-btn--active' : ''}`}
+            onClick={() => {
+              setEffectsOpen(false);
+              setReactionsOpen(false);
+              setSoundboardOpen(false);
+              setAudioPrefsOpen((prev) => !prev);
+            }}
+            aria-expanded={audioPrefsOpen}
+            aria-label="Audio noise suppression and echo cancellation"
+          >
+            <GraphicEq fontSize="small" />
+            <span className="vm-ctrl-label">Audio</span>
+          </button>
+        </div>
 
         <button
           type="button"
@@ -111,12 +205,122 @@ const MeetingControls = ({
           <button
             type="button"
             className={`vm-ctrl-btn ${effectsOpen || hasActiveEffect ? 'vm-ctrl-btn--active' : ''}`}
-            onClick={() => setEffectsOpen((prev) => !prev)}
+            onClick={() => {
+              setAudioPrefsOpen(false);
+              setReactionsOpen(false);
+              setSoundboardOpen(false);
+              setEffectsOpen((prev) => !prev);
+            }}
             aria-expanded={effectsOpen}
             aria-label="Background blur and filters"
           >
             <BlurOn fontSize="small" />
             <span className="vm-ctrl-label">Effects</span>
+          </button>
+        </div>
+
+        <div className="vm-effects-popover-wrap" ref={reactionsWrapRef}>
+          {reactionsOpen && (
+            <div className="vm-reactions-popover" role="dialog" aria-label="Send reaction">
+              <div className="vm-reactions-row">
+                {REACTION_OPTIONS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="vm-reaction-btn"
+                    onClick={() => sendReaction(item.id)}
+                    aria-label={`Send ${item.label} reaction`}
+                    title={item.label}
+                  >
+                    <span aria-hidden="true">{item.emoji}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`vm-ctrl-btn ${reactionsOpen ? 'vm-ctrl-btn--active' : ''}`}
+            onClick={() => {
+              setAudioPrefsOpen(false);
+              setEffectsOpen(false);
+              setSoundboardOpen(false);
+              setReactionsOpen((prev) => !prev);
+            }}
+            aria-expanded={reactionsOpen}
+            aria-label="Send meeting reaction"
+          >
+            <EmojiEmotions fontSize="small" />
+            <span className="vm-ctrl-label">React</span>
+          </button>
+        </div>
+
+        <div className="vm-effects-popover-wrap" ref={soundboardWrapRef}>
+          {soundboardOpen && (
+            <div className="vm-soundboard-popover" role="dialog" aria-label="Meeting soundboard">
+              <div className="vm-effects-popover-head">
+                <span className="vm-section-title" style={{ margin: 0 }}>Soundboard</span>
+                <div className="vm-row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`vm-btn ${soundboardMuted ? 'vm-btn--danger' : 'vm-btn--secondary'}`}
+                    style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                    onClick={toggleSoundboardMuted}
+                    aria-pressed={soundboardMuted}
+                    aria-label={soundboardMuted ? 'Unmute soundboard audio' : 'Mute soundboard audio'}
+                  >
+                    {soundboardMuted ? <VolumeOff style={{ fontSize: 15 }} /> : <VolumeUp style={{ fontSize: 15 }} />}
+                    <span>{soundboardMuted ? 'Muted' : 'Audio on'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="vm-btn vm-btn--ghost vm-btn--icon"
+                    style={{ width: 32, minHeight: 32 }}
+                    onClick={() => setSoundboardOpen(false)}
+                    aria-label="Close soundboard"
+                  >
+                    <Close style={{ fontSize: 16 }} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="vm-soundboard-grid">
+                {SOUNDBOARD_EFFECTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="vm-soundboard-btn"
+                    onClick={() => sendSoundEffect(item.id)}
+                    aria-label={`Play ${item.label} sound effect`}
+                    title={item.description}
+                  >
+                    <span className="vm-soundboard-emoji" aria-hidden="true">{item.emoji}</span>
+                    <span className="vm-soundboard-label">{item.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="vm-soundboard-foot">
+                {lastSoundEvent
+                  ? `Last played: ${lastSoundEvent.label} by ${lastSoundEvent.senderName || 'Guest'}`
+                  : 'Plays audio effects for everyone in this room'}
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`vm-ctrl-btn ${soundboardOpen ? 'vm-ctrl-btn--active' : ''}`}
+            onClick={() => {
+              setAudioPrefsOpen(false);
+              setEffectsOpen(false);
+              setReactionsOpen(false);
+              setSoundboardOpen((prev) => !prev);
+            }}
+            aria-expanded={soundboardOpen}
+            aria-label="Open meeting soundboard"
+          >
+            <MusicNote fontSize="small" />
+            <span className="vm-ctrl-label">Sounds</span>
           </button>
         </div>
 
@@ -129,6 +333,21 @@ const MeetingControls = ({
         >
           {isSharingScreen ? <StopScreenShare fontSize="small" /> : <ScreenShare fontSize="small" />}
           <span className="vm-ctrl-label">{isSharingScreen ? 'Stop share' : 'Share screen'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`vm-ctrl-btn ${isRecording ? 'vm-ctrl-btn--recording' : ''}`}
+          onClick={isRecording ? stopRecording : startRecording}
+          disabled={!recordingSupported}
+          aria-pressed={isRecording}
+          aria-label={isRecording ? 'Stop meeting recording' : 'Start meeting recording'}
+          title={recordingSupported ? (isRecording ? 'Stop and save recording' : 'Record meeting locally') : 'Recording unavailable in this browser'}
+        >
+          {isRecording ? <Stop fontSize="small" /> : <FiberManualRecord fontSize="small" style={{ color: 'var(--danger-text)' }} />}
+          <span className="vm-ctrl-label vm-tabular">
+            {isRecording ? `Stop (${formatRecordingDuration(nowMs - recordingStartedAt)})` : 'Record'}
+          </span>
         </button>
 
         {roomId && (
@@ -145,6 +364,19 @@ const MeetingControls = ({
 
         <button
           type="button"
+          className={`vm-ctrl-btn ${drawerTab === 'chat' ? 'vm-ctrl-btn--active' : ''}`}
+          onClick={() => onToggleDrawerTab('chat')}
+          aria-pressed={drawerTab === 'chat'}
+          aria-label={unreadChatCount > 0 ? `Toggle meeting chat, ${unreadChatCount} unread` : 'Toggle meeting chat'}
+        >
+          <ChatBubbleOutline fontSize="small" />
+          <span className="vm-ctrl-label vm-tabular">
+            {unreadChatCount > 0 ? `Chat (${unreadChatCount})` : 'Chat'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           className={`vm-ctrl-btn ${drawerTab === 'participants' ? 'vm-ctrl-btn--active' : ''}`}
           onClick={() => onToggleDrawerTab('participants')}
           aria-pressed={drawerTab === 'participants'}
@@ -153,6 +385,19 @@ const MeetingControls = ({
           <People fontSize="small" />
           <span className="vm-ctrl-label vm-tabular">People ({participantCount})</span>
         </button>
+
+        {(mainRoomId || roomId) && (
+          <button
+            type="button"
+            className={`vm-ctrl-btn ${drawerTab === 'breakout' || breakoutState?.active ? 'vm-ctrl-btn--active' : ''}`}
+            onClick={() => onToggleDrawerTab('breakout')}
+            aria-pressed={drawerTab === 'breakout'}
+            aria-label="Toggle breakout rooms"
+          >
+            <CallSplit fontSize="small" />
+            <span className="vm-ctrl-label">Breakout</span>
+          </button>
+        )}
 
         <button
           type="button"

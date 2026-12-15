@@ -16,6 +16,7 @@ import { SocketContext } from '../Context';
 import VideoTile from './VideoTile';
 import Notifications from './Notifications';
 import VideoEffectsControls from './VideoEffectsControls';
+import AudioProcessingControls from './AudioProcessingControls';
 
 const generateRoomCode = () => {
   const token = window.crypto && window.crypto.randomUUID
@@ -179,6 +180,8 @@ const PreJoinLobby = () => {
             </div>
           </div>
         )}
+
+        <AudioProcessingControls />
       </section>
 
       <aside className="vm-panel" aria-label="Start or join a meeting">

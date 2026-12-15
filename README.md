@@ -18,7 +18,7 @@ A lightweight real-time video calling app built with React, WebRTC, Socket.IO, a
 - Procfile — deployment process definition
 
 ## Requirements
-- Node.js 16 or newer and npm
+- Node.js 22 LTS and npm
 - A modern browser with camera and microphone permissions
 - HTTPS in deployed environments (camera and microphone require a secure context)
 
@@ -26,6 +26,7 @@ A lightweight real-time video calling app built with React, WebRTC, Socket.IO, a
 
 Start the signaling server from the repository root:
 ```bash
+cp .env.example .env
 npm install
 npm run dev
 ```

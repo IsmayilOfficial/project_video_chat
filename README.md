@@ -8,6 +8,8 @@ A lightweight real-time video calling app built with React, WebRTC, Socket.IO, a
 - Personal call ID that can be copied and shared.
 - Incoming call notifications and one-click answering.
 - In-call microphone and camera toggles.
+- Browser-native screen sharing during direct calls and room meetings.
+- Shareable room links with multi-participant mesh video rooms.
 - Responsive meeting interface for desktop and mobile.
 - Separate React client and Node.js signaling server.
 - GitHub Actions checks for server syntax and a React production build.
@@ -44,15 +46,17 @@ The client runs at http://localhost:3000 and the signaling server listens on por
 Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://localhost:5000 for local development. For deployment, set REACT_APP_SIGNALING_URL to your server URL and configure CLIENT_ORIGINS on the server with a comma-separated list of allowed frontend origins (for example, https://your-app.example.com). Do not use a wildcard origin in production.
 
 ## Make a call
-1. Open the app in two browser sessions.
-2. Allow camera and microphone access.
-3. Enter a display name.
-4. Copy your call ID and share it with the other participant.
-5. Paste their ID and select **Call participant**.
-6. The recipient selects **Answer call**.
+1. Open the app in two or more browser sessions.
+2. Create a room or enter an existing room name. Share the room invite URL with participants.
+3. Allow camera and microphone access.
+4. Enter a display name. Room participants will connect automatically.
+5. Use **Share your screen** to present your screen; stop sharing from the same control.
+
+For a private one-to-one call without a room, use your personal call ID and the direct-call controls.
 
 ## Architecture notes
-- This project currently implements one-to-one calls, not group conferencing.
+- Room meetings use a peer-to-peer mesh: each participant establishes a separate WebRTC connection with the other participants. Bandwidth and CPU usage grow as the room gets larger; this is best suited to small groups.
+- Room links act as bearer invitations: anyone who has the link can join. Use the generated random room IDs for private meetings and do not treat room names as authentication.
 - The signaling server coordinates connection setup; media is exchanged peer-to-peer. The server exposes /health for deployment health checks and scopes call-ended notifications to the paired participant.
 - Do not expose a production signaling server with unrestricted origins. Configure allowed client origins before public deployment.
 
@@ -69,9 +73,9 @@ Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://l
 - [x] Robust media permission and connection error states
 - [x] Call lifecycle cleanup without page reloads
 - [x] Microphone and camera controls
-- [ ] Screen sharing
-- [ ] Room links and group calls
-- [ ] Automated tests and deployment workflow
+- [x] Screen sharing
+- [x] Room links and small-group mesh calls
+- [x] GitHub Actions build and server syntax workflow
 
 ## License
 See the repository license and dependency notices before redistribution.

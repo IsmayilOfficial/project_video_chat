@@ -1,10 +1,10 @@
 # VideoMeet client
 
-This directory contains the React 17 frontend for VideoMeet.
+React 17 frontend for VideoMeet.
 
 ## Development
 
-From this directory, install dependencies and start the development server:
+From this directory:
 
 ```bash
 npm install
@@ -12,12 +12,21 @@ cp .env.example .env
 npm start
 ```
 
-The app runs at http://localhost:3000. The environment file should point to the Socket.IO signaling server:
+The app runs at http://localhost:3000. Set the signaling server URL in `.env`:
 
 ```env
 REACT_APP_SIGNALING_URL=http://localhost:5000
 ```
 
-For production, set REACT_APP_SIGNALING_URL to the deployed signaling server URL before building the client.
+## Meeting features
 
-See the repository root README for full-stack setup, architecture, and deployment notes.
+- Create or join a room by name.
+- Share the room URL; invitees join the same meeting.
+- Peer-to-peer video tiles for each room participant.
+- Microphone and camera toggles.
+- Browser screen sharing, with automatic restoration of the camera when sharing stops.
+- Existing direct calls by personal call ID remain available.
+
+Room calls use a peer-to-peer mesh. Keep rooms small because each participant sends a separate media stream to every other participant.
+
+See the root README for full-stack setup, signaling configuration, and deployment notes.

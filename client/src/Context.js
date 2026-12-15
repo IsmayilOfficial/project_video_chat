@@ -12,6 +12,8 @@ const ContextProvider = ({ children }) => {
   const [stream, setStream] = useState();
   const [remoteStream, setRemoteStream] = useState();
   const [mediaError, setMediaError] = useState('');
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [videoEnabled, setVideoEnabled] = useState(true);
   const [name, setName] = useState('');
   const [call, setCall] = useState({});
   const [me, setMe] = useState('');
@@ -97,6 +99,20 @@ const ContextProvider = ({ children }) => {
     connectionRef.current = peer;
   };
 
+  const toggleAudio = () => {
+    const track = stream && stream.getAudioTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setAudioEnabled(track.enabled);
+  };
+
+  const toggleVideo = () => {
+    const track = stream && stream.getVideoTracks()[0];
+    if (!track) return;
+    track.enabled = !track.enabled;
+    setVideoEnabled(track.enabled);
+  };
+
   const answerCall = () => {
     if (!stream || !call.signal) {
       setMediaError('Your camera and microphone must be ready before answering a call.');
@@ -143,6 +159,7 @@ const ContextProvider = ({ children }) => {
   return (
     <SocketContext.Provider value={{
       call, callAccepted, myVideo, userVideo, stream, remoteStream, mediaError,
+      audioEnabled, videoEnabled, toggleAudio, toggleVideo,
       name, setName, callEnded, me, callUser, leaveCall, answerCall,
     }}>
       {children}

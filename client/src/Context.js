@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import Peer from 'simple-peer';
 
 const SocketContext = createContext();
-const SIGNALING_URL = process.env.REACT_APP_SIGNALING_URL || 'http://localhost:5000';
+const SIGNALING_URL = process.env.REACT_APP_SIGNALING_URL || window.location.origin;
 const socket = io(SIGNALING_URL);
 
 const ContextProvider = ({ children }) => {

@@ -2,24 +2,31 @@ require('dotenv').config();
 
 const express = require('express');
 const http = require('http');
+const path = require('path');
 const cors = require('cors');
 
 const app = express();
 const server = http.createServer(app);
 const configuredOrigins = process.env.CLIENT_ORIGINS
   ? process.env.CLIENT_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
-  : ['http://localhost:3000'];
+  : null;
 
-const corsOptions = { origin: configuredOrigins, methods: ['GET', 'POST'] };
+const corsOptions = {
+  origin: configuredOrigins && configuredOrigins.length > 0
+    ? configuredOrigins
+    : (origin, callback) => callback(null, true),
+  methods: ['GET', 'POST'],
+};
 const io = require('socket.io')(server, { cors: corsOptions });
 const peerBySocket = new Map();
 const roomMembers = new Map();
 
 app.use(cors(corsOptions));
-const PORT = process.env.PORT || 5000;
+const PORT = Number(process.env.PORT) || 3000;
+const clientBuildPath = path.join(__dirname, 'client', 'build');
 
-app.get('/', (req, res) => res.send('VideoMeet signaling server is running.'));
 app.get('/health', (req, res) => res.status(200).json({ status: 'ok', service: 'videomeet-signaling' }));
+app.use(express.static(clientBuildPath));
 
 const removeFromRoom = (socket, roomId) => {
   const members = roomMembers.get(roomId);
@@ -106,4 +113,8 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, () => console.log(`VideoMeet signaling server listening on port ${PORT}`));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(clientBuildPath, 'index.html'));
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log(`VideoMeet server listening on port ${PORT}`));

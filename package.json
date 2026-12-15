@@ -4,8 +4,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "build:frontend": "npm --prefix client run build",
+    "build": "npm run build:frontend",
+    "lint": "node --check index.js",
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "npm run build:frontend && node index.js"
   },
   "keywords": [],
   "author": "",

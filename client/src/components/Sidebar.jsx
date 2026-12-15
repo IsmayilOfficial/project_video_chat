@@ -13,6 +13,7 @@ import {
   Refresh,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
+import VideoEffectsControls from './VideoEffectsControls';
 
 const connectionLabel = (state) => {
   if (state === 'connected') return 'Connected';
@@ -216,6 +217,11 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
                   </select>
                 </div>
               )}
+            </div>
+
+            <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
+              <div className="vm-section-title" style={{ marginBottom: 10 }}>Video effects</div>
+              <VideoEffectsControls compact />
             </div>
 
             <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>

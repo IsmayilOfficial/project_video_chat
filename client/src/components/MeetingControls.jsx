@@ -1,9 +1,11 @@
-import React, { useContext } from 'react';
+import React, { useContext, useState, useEffect, useRef } from 'react';
 import {
   Mic,
   MicOff,
   Videocam,
   VideocamOff,
+  BlurOn,
+  Close,
   ScreenShare,
   StopScreenShare,
   Link as LinkIcon,
@@ -12,6 +14,7 @@ import {
   CallEnd,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
+import VideoEffectsControls from './VideoEffectsControls';
 
 const MeetingControls = ({
   drawerTab,
@@ -25,6 +28,8 @@ const MeetingControls = ({
     videoEnabled,
     toggleAudio,
     toggleVideo,
+    backgroundBlur,
+    videoFilter,
     isSharingScreen,
     startScreenShare,
     stopScreenShare,
@@ -32,6 +37,29 @@ const MeetingControls = ({
     copyInviteLink,
     turnEnabled,
   } = useContext(SocketContext);
+
+  const [effectsOpen, setEffectsOpen] = useState(false);
+  const popoverWrapRef = useRef(null);
+
+  const hasActiveEffect = backgroundBlur !== 'off' || videoFilter !== 'none';
+
+  useEffect(() => {
+    if (!effectsOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setEffectsOpen(false);
+    };
+    const handlePointerDown = (event) => {
+      if (popoverWrapRef.current && !popoverWrapRef.current.contains(event.target)) {
+        setEffectsOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [effectsOpen]);
 
   return (
     <footer className="vm-controls-bar" aria-label="Meeting controls">
@@ -61,6 +89,36 @@ const MeetingControls = ({
           {videoEnabled ? <Videocam fontSize="small" /> : <VideocamOff fontSize="small" />}
           <span className="vm-ctrl-label">{videoEnabled ? 'Stop video' : (stream ? 'Start video' : 'Enable cam')}</span>
         </button>
+
+        <div className="vm-effects-popover-wrap" ref={popoverWrapRef}>
+          {effectsOpen && (
+            <div className="vm-effects-popover" role="dialog" aria-label="Background blur and camera filters">
+              <div className="vm-effects-popover-head">
+                <span className="vm-section-title" style={{ margin: 0 }}>Video effects</span>
+                <button
+                  type="button"
+                  className="vm-btn vm-btn--ghost vm-btn--icon"
+                  style={{ width: 32, minHeight: 32 }}
+                  onClick={() => setEffectsOpen(false)}
+                  aria-label="Close video effects"
+                >
+                  <Close style={{ fontSize: 16 }} />
+                </button>
+              </div>
+              <VideoEffectsControls compact />
+            </div>
+          )}
+          <button
+            type="button"
+            className={`vm-ctrl-btn ${effectsOpen || hasActiveEffect ? 'vm-ctrl-btn--active' : ''}`}
+            onClick={() => setEffectsOpen((prev) => !prev)}
+            aria-expanded={effectsOpen}
+            aria-label="Background blur and filters"
+          >
+            <BlurOn fontSize="small" />
+            <span className="vm-ctrl-label">Effects</span>
+          </button>
+        </div>
 
         <button
           type="button"

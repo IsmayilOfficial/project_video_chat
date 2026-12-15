@@ -1,6 +1,7 @@
 import React, { createContext, useState, useRef, useEffect, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import Peer from 'simple-peer';
+import { createVideoEffectsProcessor } from './utils/videoEffects';
 
 const SocketContext = createContext();
 
@@ -31,6 +32,22 @@ const readSavedName = () => {
 const writeSavedName = (value) => {
   try {
     window.localStorage.setItem('videomeet:name', value);
+  } catch (error) {
+    // Ignore storage quota / privacy mode errors
+  }
+};
+
+const readStorage = (key, fallback) => {
+  try {
+    return window.localStorage.getItem(key) || fallback;
+  } catch (error) {
+    return fallback;
+  }
+};
+
+const writeStorage = (key, value) => {
+  try {
+    window.localStorage.setItem(key, value);
   } catch (error) {
     // Ignore storage quota / privacy mode errors
   }
@@ -79,6 +96,8 @@ const ContextProvider = ({ children }) => {
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
+  const [backgroundBlur, setBackgroundBlurState] = useState(() => readStorage('videomeet:bg-blur', 'off'));
+  const [videoFilter, setVideoFilterState] = useState(() => readStorage('videomeet:video-filter', 'none'));
   const [name, setNameState] = useState(readSavedName);
   const [call, setCall] = useState({});
   const [me, setMe] = useState('');
@@ -87,6 +106,9 @@ const ContextProvider = ({ children }) => {
   const userVideo = useRef();
   const connectionRef = useRef(null);
   const localStreamRef = useRef(null);
+  const processedStreamRef = useRef(null);
+  const effectsProcessorRef = useRef(null);
+  const activeVideoTrackRef = useRef(null);
   const displayStreamRef = useRef(null);
   const activePeerId = useRef(null);
   const iceServersRef = useRef(DEFAULT_ICE_SERVERS);
@@ -99,12 +121,16 @@ const ContextProvider = ({ children }) => {
   const audioEnabledRef = useRef(audioEnabled);
   const videoEnabledRef = useRef(videoEnabled);
   const sharingRef = useRef(isSharingScreen);
+  const blurRef = useRef(backgroundBlur);
+  const filterRef = useRef(videoFilter);
   const toastTimerRef = useRef(null);
 
   nameRef.current = name;
   audioEnabledRef.current = audioEnabled;
   videoEnabledRef.current = videoEnabled;
   sharingRef.current = isSharingScreen;
+  blurRef.current = backgroundBlur;
+  filterRef.current = videoFilter;
 
   const showToast = useCallback((message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -130,10 +156,14 @@ const ContextProvider = ({ children }) => {
 
   const getOutgoingStream = useCallback(() => {
     const localStream = localStreamRef.current;
+    const audioTracks = localStream ? localStream.getAudioTracks() : [];
     const screenTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
     if (screenTrack) {
-      const audioTracks = localStream ? localStream.getAudioTracks() : [];
       return new MediaStream([...audioTracks, screenTrack]);
+    }
+    const processedTrack = processedStreamRef.current && processedStreamRef.current.getVideoTracks()[0];
+    if (processedTrack) {
+      return new MediaStream([...audioTracks, processedTrack]);
     }
     return localStream || null;
   }, []);
@@ -152,6 +182,90 @@ const ContextProvider = ({ children }) => {
       return null;
     }
   }, []);
+
+  const replaceTrackInPeers = useCallback((oldTrack, newTrack, targetStream) => {
+    if (!oldTrack || !newTrack || !targetStream) return;
+    if (connectionRef.current && !connectionRef.current.destroyed) {
+      try { connectionRef.current.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+    }
+    Object.values(roomPeers.current).forEach((peer) => {
+      if (peer && !peer.destroyed) {
+        try { peer.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+      }
+    });
+  }, []);
+
+  const syncVideoEffects = useCallback((nextBlur, nextFilter, sourceStreamOverride = null) => {
+    const rawStream = sourceStreamOverride || localStreamRef.current;
+    const rawCameraTrack = rawStream && rawStream.getVideoTracks()[0];
+    const needsEffects = (nextBlur !== 'off' || nextFilter !== 'none') && Boolean(rawCameraTrack);
+
+    if (needsEffects) {
+      if (effectsProcessorRef.current) {
+        effectsProcessorRef.current.updateOptions({ blur: nextBlur, filter: nextFilter });
+        if (sourceStreamOverride) {
+          effectsProcessorRef.current.updateSourceStream(rawStream);
+        }
+        const procTrack = effectsProcessorRef.current.videoTrack;
+        const rebuilt = new MediaStream([
+          ...(rawStream.getAudioTracks() || []),
+          ...(procTrack ? [procTrack] : []),
+        ]);
+        processedStreamRef.current = rebuilt;
+        if (!displayStreamRef.current && procTrack) {
+          if (activeVideoTrackRef.current && activeVideoTrackRef.current !== procTrack) {
+            replaceTrackInPeers(activeVideoTrackRef.current, procTrack, rebuilt);
+          }
+          activeVideoTrackRef.current = procTrack;
+          setPreviewStream(rebuilt);
+        }
+      } else {
+        const processor = createVideoEffectsProcessor(rawStream, { blur: nextBlur, filter: nextFilter });
+        effectsProcessorRef.current = processor;
+        const procTrack = processor.videoTrack;
+        const rebuilt = new MediaStream([
+          ...(rawStream.getAudioTracks() || []),
+          ...(procTrack ? [procTrack] : []),
+        ]);
+        processedStreamRef.current = rebuilt;
+        if (!displayStreamRef.current && procTrack) {
+          if (activeVideoTrackRef.current && activeVideoTrackRef.current !== procTrack) {
+            replaceTrackInPeers(activeVideoTrackRef.current, procTrack, rebuilt);
+          }
+          activeVideoTrackRef.current = procTrack;
+          setPreviewStream(rebuilt);
+        }
+      }
+    } else if (effectsProcessorRef.current) {
+      if (!displayStreamRef.current && rawCameraTrack && activeVideoTrackRef.current && activeVideoTrackRef.current !== rawCameraTrack) {
+        replaceTrackInPeers(activeVideoTrackRef.current, rawCameraTrack, rawStream);
+      }
+      if (!displayStreamRef.current) {
+        activeVideoTrackRef.current = rawCameraTrack || null;
+        setPreviewStream(rawStream || null);
+      }
+      effectsProcessorRef.current.destroy();
+      effectsProcessorRef.current = null;
+      processedStreamRef.current = null;
+    } else if (!displayStreamRef.current) {
+      activeVideoTrackRef.current = rawCameraTrack || null;
+      setPreviewStream(rawStream || null);
+    }
+  }, [replaceTrackInPeers]);
+
+  const setBackgroundBlur = useCallback((nextBlur) => {
+    setBackgroundBlurState(nextBlur);
+    blurRef.current = nextBlur;
+    writeStorage('videomeet:bg-blur', nextBlur);
+    syncVideoEffects(nextBlur, filterRef.current);
+  }, [syncVideoEffects]);
+
+  const setVideoFilter = useCallback((nextFilter) => {
+    setVideoFilterState(nextFilter);
+    filterRef.current = nextFilter;
+    writeStorage('videomeet:video-filter', nextFilter);
+    syncVideoEffects(blurRef.current, nextFilter);
+  }, [syncVideoEffects]);
 
   const attachTrackToActivePeers = useCallback((track, ownerStream) => {
     if (!track || !ownerStream) return;
@@ -243,14 +357,17 @@ const ContextProvider = ({ children }) => {
 
       localStreamRef.current = mergedStream;
       setStream(mergedStream);
-      if (!displayStreamRef.current) {
-        setPreviewStream(mergedStream);
-      }
 
       const vTrack = mergedStream.getVideoTracks()[0];
       const aTrack = mergedStream.getAudioTracks()[0];
       setVideoEnabled(Boolean(vTrack && vTrack.enabled));
       setAudioEnabled(Boolean(aTrack && aTrack.enabled));
+      if (vTrack && !activeVideoTrackRef.current && !displayStreamRef.current) {
+        activeVideoTrackRef.current = vTrack;
+      }
+      if (!displayStreamRef.current) {
+        syncVideoEffects(blurRef.current, filterRef.current, mergedStream);
+      }
       if (vTrack && vTrack.getSettings().deviceId) setSelectedVideoId(vTrack.getSettings().deviceId);
       if (aTrack && aTrack.getSettings().deviceId) setSelectedAudioId(aTrack.getSettings().deviceId);
       await refreshDevices();
@@ -281,7 +398,7 @@ const ContextProvider = ({ children }) => {
 
     setMediaReady(true);
     return acquired;
-  }, [attachTrackToActivePeers, isEmbedded, refreshDevices]);
+  }, [attachTrackToActivePeers, isEmbedded, refreshDevices, syncVideoEffects]);
 
   const clearPeerTimer = (participantId) => {
     if (roomReconnectTimers.current[participantId]) {
@@ -649,6 +766,7 @@ const ContextProvider = ({ children }) => {
       Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
       if (connectionRef.current) connectionRef.current.destroy();
       Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+      if (effectsProcessorRef.current) effectsProcessorRef.current.destroy();
       if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
       if (localStreamRef.current) localStreamRef.current.getTracks().forEach((track) => track.stop());
     };
@@ -738,18 +856,6 @@ const ContextProvider = ({ children }) => {
     emitMediaState({ videoEnabled: track.enabled });
   };
 
-  const replaceTrackInPeers = (oldTrack, newTrack, targetStream) => {
-    if (!oldTrack || !newTrack || !targetStream) return;
-    if (connectionRef.current && !connectionRef.current.destroyed) {
-      try { connectionRef.current.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
-    }
-    Object.values(roomPeers.current).forEach((peer) => {
-      if (peer && !peer.destroyed) {
-        try { peer.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
-      }
-    });
-  };
-
   const switchAudioDevice = async (deviceId) => {
     setSelectedAudioId(deviceId);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
@@ -784,7 +890,7 @@ const ContextProvider = ({ children }) => {
       const oldTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
       if (newTrack && localStreamRef.current) {
         newTrack.enabled = videoEnabledRef.current;
-        if (oldTrack && !displayStreamRef.current) {
+        if (oldTrack && !displayStreamRef.current && !effectsProcessorRef.current) {
           replaceTrackInPeers(oldTrack, newTrack, localStreamRef.current);
         }
         if (oldTrack) {
@@ -792,10 +898,13 @@ const ContextProvider = ({ children }) => {
           oldTrack.stop();
         }
         localStreamRef.current.addTrack(newTrack);
-        if (!displayStreamRef.current) {
-          const refreshed = new MediaStream(localStreamRef.current.getTracks());
-          localStreamRef.current = refreshed;
-          setStream(refreshed);
+        const refreshed = new MediaStream(localStreamRef.current.getTracks());
+        localStreamRef.current = refreshed;
+        setStream(refreshed);
+        if (effectsProcessorRef.current) {
+          effectsProcessorRef.current.updateSourceStream(refreshed);
+        } else if (!displayStreamRef.current) {
+          activeVideoTrackRef.current = newTrack;
           setPreviewStream(refreshed);
         }
         showToast('Camera updated', 'success');
@@ -807,9 +916,14 @@ const ContextProvider = ({ children }) => {
 
   const stopScreenShare = useCallback(() => {
     const displayTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
+    const processedTrack = processedStreamRef.current && processedStreamRef.current.getVideoTracks()[0];
     const cameraTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
-    if (displayTrack && cameraTrack && localStreamRef.current) {
-      replaceTrackInPeers(displayTrack, cameraTrack, localStreamRef.current);
+    const restoreTrack = processedTrack || cameraTrack;
+    const restoreStream = processedTrack ? processedStreamRef.current : localStreamRef.current;
+
+    if (displayTrack && restoreTrack && restoreStream) {
+      replaceTrackInPeers(displayTrack, restoreTrack, restoreStream);
+      activeVideoTrackRef.current = restoreTrack;
     } else if (displayTrack && displayStreamRef.current) {
       if (connectionRef.current && !connectionRef.current.destroyed) {
         try { connectionRef.current.removeTrack(displayTrack, displayStreamRef.current); } catch (e) { /* ignore */ }
@@ -819,14 +933,15 @@ const ContextProvider = ({ children }) => {
           try { peer.removeTrack(displayTrack, displayStreamRef.current); } catch (e) { /* ignore */ }
         }
       });
+      activeVideoTrackRef.current = null;
     }
     if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
     displayStreamRef.current = null;
-    setPreviewStream(localStreamRef.current);
+    setPreviewStream(restoreStream || localStreamRef.current);
     setIsSharingScreen(false);
     setPinnedId((prev) => (prev === 'local' ? null : prev));
     emitMediaState({ isSharingScreen: false });
-  }, []);
+  }, [replaceTrackInPeers]);
 
   const startScreenShare = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -836,15 +951,17 @@ const ContextProvider = ({ children }) => {
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const displayTrack = displayStream.getVideoTracks()[0];
-      const cameraTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
+      const currentSentTrack = activeVideoTrackRef.current
+        || (processedStreamRef.current && processedStreamRef.current.getVideoTracks()[0])
+        || (localStreamRef.current && localStreamRef.current.getVideoTracks()[0]);
 
       if (!displayTrack) {
         displayStream.getTracks().forEach((track) => track.stop());
         return;
       }
 
-      if (cameraTrack && localStreamRef.current) {
-        replaceTrackInPeers(cameraTrack, displayTrack, localStreamRef.current);
+      if (currentSentTrack) {
+        replaceTrackInPeers(currentSentTrack, displayTrack, displayStream);
       } else {
         if (connectionRef.current && !connectionRef.current.destroyed) {
           try { connectionRef.current.addTrack(displayTrack, displayStream); } catch (e) { /* ignore */ }
@@ -856,6 +973,7 @@ const ContextProvider = ({ children }) => {
         });
       }
 
+      activeVideoTrackRef.current = displayTrack;
       displayStreamRef.current = displayStream;
       setPreviewStream(displayStream);
       displayTrack.onended = stopScreenShare;
@@ -1031,6 +1149,10 @@ const ContextProvider = ({ children }) => {
       videoEnabled,
       toggleAudio,
       toggleVideo,
+      backgroundBlur,
+      setBackgroundBlur,
+      videoFilter,
+      setVideoFilter,
       name,
       setName,
       me,

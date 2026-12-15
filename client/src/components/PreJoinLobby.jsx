@@ -15,6 +15,7 @@ import {
 import { SocketContext } from '../Context';
 import VideoTile from './VideoTile';
 import Notifications from './Notifications';
+import VideoEffectsControls from './VideoEffectsControls';
 
 const generateRoomCode = () => {
   const token = window.crypto && window.crypto.randomUUID
@@ -141,6 +142,8 @@ const PreJoinLobby = () => {
             </div>
           </div>
         )}
+
+        <VideoEffectsControls />
 
         {(audioDevices.length > 0 || videoDevices.length > 0) && (
           <div className="vm-device-strip">

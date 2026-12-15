@@ -227,3 +227,81 @@ test('signaling rate limiter flags excessive bursts', async () => {
     await srv.close();
   }
 });
+
+test('CORS allowlist blocks unauthorized origins and allows configured origins', async () => {
+  const { corsOptions } = getCorsOptions({ CLIENT_ORIGINS: 'https://isimeet-4298-873273885808.europe-west2.run.app' });
+  const app = createApp({ corsOptions, clientBuildPath: '/nonexistent-build-dir' });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const allowedRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://isimeet-4298-873273885808.europe-west2.run.app' },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(
+      allowedRes.headers.get('access-control-allow-origin'),
+      'https://isimeet-4298-873273885808.europe-west2.run.app',
+    );
+
+    const blockedRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    assert.equal(blockedRes.status, 403);
+
+    const missingApiRes = await fetch(`${baseUrl}/api/does-not-exist`);
+    assert.equal(missingApiRes.status, 404);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('room switching, participant renaming, cross-room signal isolation, and self-call rejection work reliably', async () => {
+  const srv = await startTestServer();
+
+  try {
+    const a = await srv.connectClient();
+    const b = await srv.connectClient();
+    const outsider = await srv.connectClient();
+
+    const selfErrPromise = waitForEvent(a.client, 'call-error');
+    a.client.emit('callUser', { userToCall: a.id, signalData: { type: 'offer' }, name: 'Alice' });
+    const selfErr = await selfErrPromise;
+    assert.equal(selfErr.code, 'SELF_CALL');
+
+    const aJoin = waitForEvent(a.client, 'room-users');
+    a.client.emit('room-join', { roomId: 'room-alpha', name: 'Alice' });
+    await aJoin;
+
+    const bJoin = waitForEvent(b.client, 'room-users');
+    b.client.emit('room-join', { roomId: 'room-alpha', name: 'Bob' });
+    await bJoin;
+
+    const cJoin = waitForEvent(outsider.client, 'room-users');
+    outsider.client.emit('room-join', { roomId: 'room-beta', name: 'Outsider' });
+    await cJoin;
+
+    const renamedPromise = waitForEvent(b.client, 'room-user-renamed');
+    a.client.emit('room-update-name', { name: 'Alice Cooper' });
+    const renamed = await renamedPromise;
+    assert.equal(renamed.id, a.id);
+    assert.equal(renamed.name, 'Alice Cooper');
+
+    // Cross-room signaling from room-beta to room-alpha must be ignored
+    let leakedSignal = false;
+    a.client.once('room-signal', () => { leakedSignal = true; });
+    outsider.client.emit('room-signal', { roomId: 'room-alpha', to: a.id, signal: { type: 'offer' } });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(leakedSignal, false);
+
+    // Switching rooms notifies previous room
+    const leftAlphaPromise = waitForEvent(b.client, 'room-user-left');
+    a.client.emit('room-join', { roomId: 'room-beta', name: 'Alice Cooper' });
+    const leftAlpha = await leftAlphaPromise;
+    assert.equal(leftAlpha.id, a.id);
+  } finally {
+    await srv.close();
+  }
+});

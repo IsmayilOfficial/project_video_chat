@@ -56,6 +56,7 @@ For a private one-to-one call without a room, use your personal call ID and the 
 
 ## Architecture notes
 - Room meetings use a peer-to-peer mesh: each participant establishes a separate WebRTC connection with the other participants. Bandwidth and CPU usage grow as the room gets larger; this is best suited to small groups.
+- Room links act as bearer invitations: anyone who has the link can join. Use the generated random room IDs for private meetings and do not treat room names as authentication.
 - The signaling server coordinates connection setup; media is exchanged peer-to-peer. The server exposes /health for deployment health checks and scopes call-ended notifications to the paired participant.
 - Do not expose a production signaling server with unrestricted origins. Configure allowed client origins before public deployment.
 
@@ -74,7 +75,7 @@ For a private one-to-one call without a room, use your personal call ID and the 
 - [x] Microphone and camera controls
 - [x] Screen sharing
 - [x] Room links and small-group mesh calls
-- [ ] Automated tests and deployment workflow
+- [x] GitHub Actions build and server syntax workflow
 
 ## License
 See the repository license and dependency notices before redistribution.

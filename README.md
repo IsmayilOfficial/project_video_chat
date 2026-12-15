@@ -38,7 +38,7 @@ npm start
 
 The client runs at http://localhost:3000 and the signaling server listens on port 5000.
 
-The signaling URL is currently configured in client/src/Context.js. For local development, point it to http://localhost:5000. The deployed client and server must use the same reachable signaling endpoint.
+Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://localhost:5000 for local development. The client also retains the previous hosted signaling URL as a fallback when this variable is not set. For deployment, set REACT_APP_SIGNALING_URL to your server URL and configure CLIENT_ORIGINS on the server with a comma-separated list of allowed frontend origins (for example, https://your-app.example.com). Do not use a wildcard origin in production.
 
 ## Make a call
 1. Open the app in two browser sessions.
@@ -50,7 +50,7 @@ The signaling URL is currently configured in client/src/Context.js. For local de
 
 ## Architecture notes
 - This project currently implements one-to-one calls, not group conferencing.
-- The signaling server coordinates connection setup; media is exchanged peer-to-peer.
+- The signaling server coordinates connection setup; media is exchanged peer-to-peer. The server exposes /health for deployment health checks and scopes call-ended notifications to the paired participant.
 - Do not expose a production signaling server with unrestricted origins. Configure allowed client origins before public deployment.
 
 ## Technology

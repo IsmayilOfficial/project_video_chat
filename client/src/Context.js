@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import Peer from 'simple-peer';
 
 const SocketContext = createContext();
-const SIGNALING_URL = process.env.REACT_APP_SIGNALING_URL || 'https://warm-wildwood-81069.herokuapp.com';
+const SIGNALING_URL = process.env.REACT_APP_SIGNALING_URL || 'http://localhost:5000';
 const socket = io(SIGNALING_URL);
 
 const ContextProvider = ({ children }) => {

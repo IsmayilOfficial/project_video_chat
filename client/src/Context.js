@@ -46,6 +46,21 @@ const ContextProvider = ({ children }) => {
   useEffect(() => {
     let mounted = true;
     const handleMe = (id) => setMe(id);
+    const handleSocketConnect = () => {
+      if (roomIdRef.current) {
+        Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+        roomPeers.current = {};
+        setRoomParticipants([]);
+        setJoinedRoom(false);
+        socket.emit('room-join', { roomId: roomIdRef.current, name: nameRef.current || 'Guest' });
+      }
+    };
+    const handleSocketDisconnect = () => {
+      Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+      roomPeers.current = {};
+      setRoomParticipants([]);
+      setJoinedRoom(false);
+    };
     const handleIncomingCall = ({ from, name: callerName, signal }) => {
       setCall({ isReceivingCall: true, from, name: callerName, signal });
     };
@@ -85,6 +100,8 @@ const ContextProvider = ({ children }) => {
     };
 
     socket.on('me', handleMe);
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
     socket.on('callUser', handleIncomingCall);
     socket.on('callAccepted', handleCallAccepted);
     socket.on('callEnded', handleCallEnded);
@@ -115,6 +132,8 @@ const ContextProvider = ({ children }) => {
     return () => {
       mounted = false;
       socket.off('me', handleMe);
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
       socket.off('callUser', handleIncomingCall);
       socket.off('callAccepted', handleCallAccepted);
       socket.off('callEnded', handleCallEnded);

@@ -1,48 +1,208 @@
-import React from 'react';
-import { Typography } from '@material-ui/core';
-import { makeStyles } from '@material-ui/core/styles';
+import React, { useState, useEffect, useContext } from 'react';
+import { Brightness4, Brightness7, Link as LinkIcon } from '@material-ui/icons';
+import { SocketContext } from './Context';
+import PreJoinLobby from './components/PreJoinLobby';
 import VideoPlayer from './components/VideoPlayer';
 import Sidebar from './components/Sidebar';
+import MeetingControls from './components/MeetingControls';
 import Notifications from './components/Notifications';
 
-const useStyles = makeStyles(() => ({
-  app: { minHeight: '100vh', width: '100%', padding: '48px 24px 64px', boxSizing: 'border-box', color: '#f8fafc' },
-  shell: { width: '100%', maxWidth: 1180, margin: '0 auto' },
-  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, marginBottom: 34 },
-  brand: { display: 'flex', alignItems: 'center', gap: 14 },
-  mark: { width: 46, height: 46, borderRadius: 15, display: 'grid', placeItems: 'center', color: '#fff', fontSize: 22, fontWeight: 800, background: 'linear-gradient(135deg, #7c5cff, #35c6f4)', boxShadow: '0 8px 30px rgba(83, 112, 255, .3)' },
-  eyebrow: { color: '#9ca9c4', fontSize: 11, fontWeight: 700, letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 4 },
-  title: { color: '#f8fafc', fontWeight: 800, letterSpacing: '-0.04em', lineHeight: 1 },
-  status: { border: '1px solid rgba(112, 226, 187, .25)', background: 'rgba(31, 181, 132, .1)', color: '#70e2bb', borderRadius: 999, padding: '9px 14px', fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap' },
-  intro: { color: '#a8b3ca', maxWidth: 650, fontSize: 15, lineHeight: 1.7, marginBottom: 26 },
-  workspace: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(320px, .85fr)', alignItems: 'start', gap: 24, '@media (max-width: 900px)': { gridTemplateColumns: '1fr' } },
-  videoPanel: { minWidth: 0, border: '1px solid rgba(151, 169, 207, .15)', background: 'rgba(18, 25, 43, .78)', borderRadius: 24, padding: 22, boxShadow: '0 22px 70px rgba(0, 0, 0, .22)' },
-  panelHeading: { color: '#f8fafc', fontWeight: 700, marginBottom: 5 },
-  panelSubheading: { color: '#8f9bb5', fontSize: 13, marginBottom: 18 },
-}));
+const getInitialTheme = () => {
+  try {
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'light' || attr === 'dark') return attr;
+    const saved = window.localStorage.getItem('videomeet:theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch (e) {
+    // Ignore storage access errors
+  }
+  return 'dark';
+};
+
+const formatElapsed = (startedAt, nowMs) => {
+  if (!startedAt) return '00:00';
+  const totalSeconds = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
 const App = () => {
-  const classes = useStyles();
+  const {
+    socketStatus,
+    roomId,
+    joinedRoom,
+    roomParticipants,
+    leaveRoom,
+    call,
+    callAccepted,
+    callEnded,
+    directPeerState,
+    leaveCall,
+    meetingStartedAt,
+    copyInviteLink,
+    toast,
+  } = useContext(SocketContext);
+
+  const [theme, setTheme] = useState(getInitialTheme);
+  const [drawerTab, setDrawerTab] = useState(null);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'light' ? '#f8fafc' : '#0b0f17');
+    try {
+      window.localStorage.setItem('videomeet:theme', theme);
+    } catch (e) {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!meetingStartedAt) return undefined;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [meetingStartedAt]);
+
+  const inMeeting = Boolean(
+    roomId
+    || joinedRoom
+    || (callAccepted && !callEnded)
+    || directPeerState === 'calling'
+    || directPeerState === 'connecting',
+  );
+
+  const participantCount = 1
+    + roomParticipants.length
+    + (callAccepted && !callEnded ? 1 : 0);
+
+  const handleToggleTheme = () => {
+    setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleToggleDrawerTab = (tab) => {
+    setDrawerTab((current) => (current === tab ? null : tab));
+  };
+
+  const handleLeave = () => {
+    if (roomId) leaveRoom();
+    if (callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') leaveCall();
+    setDrawerTab(null);
+  };
+
+  const signalingDotClass = socketStatus === 'connected'
+    ? 'vm-status-dot--connected'
+    : (socketStatus === 'reconnecting' ? 'vm-status-dot--reconnecting' : 'vm-status-dot--failed');
+
+  const signalingText = socketStatus === 'connected'
+    ? 'Signaling ready'
+    : (socketStatus === 'reconnecting' ? 'Reconnecting…' : 'Connecting…');
+
   return (
-    <main className={classes.app}>
-      <div className={classes.shell}>
-        <header className={classes.header}>
-          <div className={classes.brand}>
-            <div className={classes.mark}>V</div>
-            <div><Typography className={classes.eyebrow}>Connect clearly</Typography><Typography variant="h4" className={classes.title}>VideoMeet</Typography></div>
-          </div>
-          <div className={classes.status}>● Secure peer connection</div>
-        </header>
-        <Typography className={classes.intro}>Create a room, invite your team with one link, and meet face to face. You can also make a direct one-to-one call using a participant ID.</Typography>
-        <div className={classes.workspace}>
-          <section className={classes.videoPanel}>
-            <Typography variant="h6" className={classes.panelHeading}>Your meeting</Typography>
-            <Typography className={classes.panelSubheading}>Your camera and the other participant appear here.</Typography>
-            <VideoPlayer />
-          </section>
-          <Sidebar><Notifications /></Sidebar>
+    <div className={`vm-app ${inMeeting ? 'vm-app--meeting' : ''}`}>
+      <header className="vm-header">
+        <a
+          href={window.location.pathname}
+          className="vm-brand"
+          onClick={(e) => {
+            if (inMeeting) e.preventDefault();
+          }}
+        >
+          <span className="vm-brand-mark" aria-hidden="true">V</span>
+          <span className="vm-brand-name">VideoMeet</span>
+        </a>
+
+        <div className="vm-header-meta">
+          {inMeeting ? (
+            <>
+              <span className="vm-header-meta-text vm-mono">
+                {roomId ? roomId : (call.name ? `Call · ${call.name}` : 'Direct call')}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="vm-tabular">{participantCount} {participantCount === 1 ? 'participant' : 'participants'}</span>
+              {meetingStartedAt && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="vm-mono vm-tabular">{formatElapsed(meetingStartedAt, nowMs)}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <span className="vm-status-inline">
+              <span className={`vm-status-dot ${signalingDotClass}`} aria-hidden="true" />
+              <span>{signalingText}</span>
+            </span>
+          )}
         </div>
-      </div>
-    </main>
+
+        <div className="vm-header-actions">
+          {inMeeting && roomId && (
+            <button
+              type="button"
+              className="vm-btn vm-btn--secondary"
+              onClick={copyInviteLink}
+              aria-label="Copy room invite link"
+            >
+              <LinkIcon fontSize="small" />
+              <span>Copy invite</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="vm-btn vm-btn--secondary vm-btn--icon"
+            onClick={handleToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {theme === 'dark' ? <Brightness7 fontSize="small" /> : <Brightness4 fontSize="small" />}
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div className="vm-toast" role="status" aria-live="polite">
+          {toast.message}
+        </div>
+      )}
+
+      {inMeeting ? (
+        <>
+          <div className="vm-meeting-body">
+            <VideoPlayer />
+            {drawerTab && (
+              <Sidebar
+                activeTab={drawerTab}
+                onChangeTab={setDrawerTab}
+                onClose={() => setDrawerTab(null)}
+              >
+                <Notifications />
+              </Sidebar>
+            )}
+          </div>
+
+          {!drawerTab && call.isReceivingCall && !callAccepted && (
+            <div style={{ position: 'fixed', bottom: 84, right: 24, zIndex: 50, width: 320, maxWidth: 'calc(100vw - 32px)' }}>
+              <Notifications />
+            </div>
+          )}
+
+          <MeetingControls
+            drawerTab={drawerTab}
+            onToggleDrawerTab={handleToggleDrawerTab}
+            onLeave={handleLeave}
+            participantCount={participantCount}
+          />
+        </>
+      ) : (
+        <PreJoinLobby />
+      )}
+    </div>
   );
 };
+
 export default App;

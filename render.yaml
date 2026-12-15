@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: videomeet-signaling
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: node index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: LOG_LEVEL
+        value: info
+      - key: MAX_ROOM_PARTICIPANTS
+        value: "8"
+      - key: CLIENT_ORIGINS
+        sync: false
+      - key: STUN_URLS
+        value: stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_SECRET
+        sync: false

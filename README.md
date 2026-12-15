@@ -1,81 +1,101 @@
-# VideoMeet
+# VideoMeet 2.0
 
-A lightweight real-time video calling app built with React, WebRTC, Socket.IO, and Simple-Peer. VideoMeet keeps the original peer-to-peer calling flow while giving the app a cleaner, responsive meeting-room interface.
+A production-ready peer-to-peer video conferencing platform built with React, WebRTC, Simple-Peer, Socket.IO, and Node.js. VideoMeet combines instant room links, direct 1:1 calling, screen sharing, device switching, dark/light themes, server-managed STUN/TURN credentials, and resilient signaling.
 
-## Features
-- Peer-to-peer audio and video calls powered by WebRTC.
-- Socket.IO signaling for discovering and connecting participants.
-- Personal call ID that can be copied and shared.
-- Incoming call notifications and one-click answering.
-- In-call microphone and camera toggles.
-- Browser-native screen sharing during direct calls and room meetings.
-- Shareable room links with multi-participant mesh video rooms.
-- Responsive meeting interface for desktop and mobile.
-- Separate React client and Node.js signaling server.
-- GitHub Actions checks for server syntax and a React production build.
+## Key Capabilities
 
-## Project structure
-- client/ — React application and UI components
-- client/src/Context.js — Socket.IO and WebRTC call state
-- index.js — Express and Socket.IO signaling server
-- Procfile — deployment process definition
+- **Pre-Join Studio & Active Meeting Stage**: Preview camera and microphone, switch audio/video input devices, and transition into a responsive full-viewport meeting layout.
+- **Dark & Light Themes**: Semantic design tokens persisted in `localStorage` with automatic system-preference detection.
+- **Dynamic Video Grid & Spotlight Mode**: Adaptive participant tiles with initials fallback when cameras are off, mute/camera/screen indicators, pin-to-spotlight, and automatic spotlighting during screen shares.
+- **Resilient Media & WebRTC Reconnect**: Graceful fallback from camera+mic to mic-only or listen-only mode, per-peer ICE connection monitoring (`Connecting`, `Connected`, `Reconnecting`, `Connection failed`), and automatic + manual peer reconnection.
+- **Server-Managed STUN/TURN (`/api/ice-servers`)**: Supports default STUN, static TURN credentials, and RFC 5766 time-limited HMAC ephemeral TURN credentials (`TURN_SECRET`) without exposing private secrets to the browser.
+- **Hardened Signaling Server**: Strict room ID & name sanitization, configurable mesh capacity limits (`MAX_ROOM_PARTICIPANTS`), cross-room signal isolation, per-socket rate limiting, structured JSON logging, and `/health` metrics.
 
-## Requirements
-- Node.js 22 LTS and npm
-- A modern browser with camera and microphone permissions
-- HTTPS in deployed environments (camera and microphone require a secure context)
+## Architecture
 
-## Run locally
+```text
+Browser (React SPA)
+  ├── GET /api/ice-servers ──▶ Express Signaling Server (/server/app.js)
+  ├── WebSocket / Socket.IO ─▶ Hardened Signaling (/server/signaling.js)
+  └── WebRTC Media / Data ───▶ Peer-to-Peer Mesh (via STUN / TURN relay)
+```
 
-Start the signaling server from the repository root:
+- `index.js` — Server entrypoint with graceful `SIGINT`/`SIGTERM` shutdown.
+- `server/config.js` — Environment parsing, CORS allowlist, STUN/TURN ICE builder, structured JSON logger.
+- `server/app.js` — Express application (`/health`, `/api/ice-servers`, security headers, optional static `client/build` hosting).
+- `server/signaling.js` — Socket.IO event handlers, room capacity enforcement, media-state broadcasting, and rate limiting.
+- `client/` — React 17 frontend (`Context.js`, `App.js`, `PreJoinLobby.jsx`, `VideoPlayer.jsx`, `VideoTile.jsx`, `MeetingControls.jsx`, `Sidebar.jsx`, `Notifications.jsx`).
+- `tests/server.test.js` — Automated unit and integration tests using `node:test`.
+
+## Environment Configuration
+
+Frontend and backend configurations are strictly separated:
+
+- **Backend (`.env.example`)**: `PORT`, `CLIENT_ORIGINS`, `MAX_ROOM_PARTICIPANTS`, `SIGNAL_RATE_LIMIT`, `STUN_URLS`, `TURN_URLS`, `TURN_SECRET`, `TURN_TTL_SECONDS`, `TURN_USERNAME`, `TURN_PASSWORD`, `LOG_LEVEL`.
+- **Frontend (`client/.env.example`)**: `REACT_APP_SIGNALING_URL`, `REACT_APP_ICE_SERVERS_URL`.
+
+Never place `TURN_SECRET` or `TURN_PASSWORD` inside `client/.env*` or any `REACT_APP_*` variable.
+
+## Local Development & Verification
+
+### 1. Run automated server tests & syntax checks
+
 ```bash
-cp .env.example .env
 npm install
+npm run lint
+npm test
+```
+
+### 2. Run unified full-stack server (port 3000)
+
+```bash
+cd client && npm install --legacy-peer-deps && cd ..
 npm run dev
 ```
 
-In a second terminal, start the React client:
+### 3. Run frontend and backend separately (local dev)
+
 ```bash
+# Terminal 1 (Signaling server)
+cp .env.example .env
+PORT=5000 npm start
+
+# Terminal 2 (React dev server)
 cd client
-npm install
+cp .env.example .env
+# Set REACT_APP_SIGNALING_URL=http://localhost:5000
 npm start
 ```
 
-The client runs at http://localhost:3000 and the signaling server listens on port 5000.
+## Persistent Cloud Deployment Guide
 
-Copy client/.env.example to client/.env and set REACT_APP_SIGNALING_URL=http://localhost:5000 for local development. For deployment, set REACT_APP_SIGNALING_URL to your server URL and configure CLIENT_ORIGINS on the server with a comma-separated list of allowed frontend origins (for example, https://your-app.example.com). Do not use a wildcard origin in production.
+### 1. React Frontend (`client/`) — Recommended: Vercel or Cloudflare Pages
 
-## Make a call
-1. Open the app in two or more browser sessions.
-2. Create a room or enter an existing room name. Share the room invite URL with participants.
-3. Allow camera and microphone access.
-4. Enter a display name. Room participants will connect automatically.
-5. Use **Share your screen** to present your screen; stop sharing from the same control.
+- **Root Directory**: `client`
+- **Build Command**: `npm run build`
+- **Output Directory**: `build`
+- **Environment Variable**:
+  - `REACT_APP_SIGNALING_URL=https://your-signaling-server.onrender.com`
+- `client/vercel.json` is pre-configured with SPA rewrites.
 
-For a private one-to-one call without a room, use your personal call ID and the direct-call controls.
+### 2. Node.js Socket.IO Signaling Server (`/`) — Recommended: Render, Fly.io, or Railway
 
-## Architecture notes
-- Room meetings use a peer-to-peer mesh: each participant establishes a separate WebRTC connection with the other participants. Bandwidth and CPU usage grow as the room gets larger; this is best suited to small groups.
-- Room links act as bearer invitations: anyone who has the link can join. Use the generated random room IDs for private meetings and do not treat room names as authentication.
-- The signaling server coordinates connection setup; media is exchanged peer-to-peer. The server exposes /health for deployment health checks and scopes call-ended notifications to the paired participant.
-- Do not expose a production signaling server with unrestricted origins. Configure allowed client origins before public deployment.
+WebSockets require a persistent long-lived Node.js process (avoid serverless functions for Socket.IO).
 
-## Technology
-| Layer | Technology |
-| --- | --- |
-| Client | React 17, Material-UI 4 |
-| Media | WebRTC, Simple-Peer |
-| Signaling | Socket.IO 4 |
-| Server | Node.js, Express |
+- **Build Command**: `npm install`
+- **Start Command**: `node index.js`
+- **Health Check Path**: `/health`
+- **Environment Variables**:
+  - `NODE_ENV=production`
+  - `CLIENT_ORIGINS=https://your-frontend-domain.vercel.app`
+  - `MAX_ROOM_PARTICIPANTS=8`
+  - `STUN_URLS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302`
+  - `TURN_URLS=turn:your-turn-host:3478,turns:your-turn-host:5349`
+  - `TURN_SECRET=<your-coturn-static-auth-secret>`
+- `render.yaml` and `Procfile` are included in the repository root.
 
-## Roadmap
-- [x] Environment-based signaling URL and CORS configuration
-- [x] Robust media permission and connection error states
-- [x] Call lifecycle cleanup without page reloads
-- [x] Microphone and camera controls
-- [x] Screen sharing
-- [x] Room links and small-group mesh calls
-- [x] GitHub Actions build and server syntax workflow
+### 3. TURN Relay Infrastructure — Recommended: Self-hosted Coturn or Managed TURN
 
-## License
-See the repository license and dependency notices before redistribution.
+For reliable connections across symmetric NATs and corporate firewalls:
+- **Managed**: Metered.ca TURN, Cloudflare Calls TURN, or Twilio Network Traversal.
+- **Self-hosted (`coturn` on a small VPS with public IP)**: Enable `use-auth-secret` and `static-auth-secret=<TURN_SECRET>` in `/etc/turnserver.conf`, and set the matching `TURN_SECRET` and `TURN_URLS` on the signaling server. VideoMeet automatically mints short-lived HMAC credentials via `GET /api/ice-servers`.

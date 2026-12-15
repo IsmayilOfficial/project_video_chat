@@ -1,13 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#080d18" />
-    <meta name="description" content="VideoMeet — simple, clear peer-to-peer video conversations." />
-    <meta property="og:title" content="VideoMeet — Connect clearly" />
-    <meta property="og:description" content="A simple space for face-to-face conversations." />
-    <title>VideoMeet — Connect clearly</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f17" />
+    <meta name="description" content="VideoMeet — reliable, clear peer-to-peer video meetings, screen sharing, and instant room links." />
+    <meta property="og:title" content="VideoMeet — Clear peer-to-peer meetings" />
+    <meta property="og:description" content="Create a meeting room, share an invite link, and collaborate face to face." />
+    <link rel="icon" type="image/png" href="%PUBLIC_URL%/favicon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <title>VideoMeet — Clear peer-to-peer meetings</title>
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('videomeet:theme');
+          var theme = saved === 'light' || saved === 'dark'
+            ? saved
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+          document.documentElement.setAttribute('data-theme', theme);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <noscript>You need to enable JavaScript to use VideoMeet.</noscript>

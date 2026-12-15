@@ -8,7 +8,7 @@ on:
 
 jobs:
   server:
-    name: Signaling server syntax
+    name: Server syntax & signaling tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,9 +16,11 @@ jobs:
         with:
           node-version: 22
       - name: Install server dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
       - name: Check server syntax
-        run: node --check index.js
+        run: npm run lint
+      - name: Run automated server & signaling tests
+        run: npm test
 
   client:
     name: React production build
@@ -28,14 +30,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-      - name: Install client dependencies and refresh legacy lockfile
+      - name: Install client dependencies
         working-directory: client
         run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Build client
         working-directory: client
         env:
           REACT_APP_SIGNALING_URL: https://example.invalid
-          NODE_OPTIONS: --openssl-legacy-provider
         run: npm run build

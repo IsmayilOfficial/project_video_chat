@@ -1,39 +1,416 @@
-import React, { createContext, useState, useRef, useEffect } from 'react';
+import React, { createContext, useState, useRef, useEffect, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import Peer from 'simple-peer';
 
 const SocketContext = createContext();
+
+const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
 const SIGNALING_URL = process.env.REACT_APP_SIGNALING_URL || window.location.origin;
-const socket = io(SIGNALING_URL);
+const ICE_SERVERS_URL = process.env.REACT_APP_ICE_SERVERS_URL || `${SIGNALING_URL.replace(/\/$/, '')}/api/ice-servers`;
+
+const socket = io(SIGNALING_URL, {
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 8000,
+  transports: ['websocket', 'polling'],
+});
+
+const readSavedName = () => {
+  try {
+    return window.localStorage.getItem('videomeet:name') || '';
+  } catch (error) {
+    return '';
+  }
+};
+
+const writeSavedName = (value) => {
+  try {
+    window.localStorage.setItem('videomeet:name', value);
+  } catch (error) {
+    // Ignore storage quota / privacy mode errors
+  }
+};
 
 const ContextProvider = ({ children }) => {
   const initialRoom = new URLSearchParams(window.location.search).get('room') || '';
+
+  const [socketStatus, setSocketStatus] = useState(socket.connected ? 'connected' : 'connecting');
+  const [turnEnabled, setTurnEnabled] = useState(false);
   const [callAccepted, setCallAccepted] = useState(false);
   const [callEnded, setCallEnded] = useState(false);
-  const [stream, setStream] = useState();
-  const [previewStream, setPreviewStream] = useState();
-  const [remoteStream, setRemoteStream] = useState();
+  const [directPeerState, setDirectPeerState] = useState('idle');
+  const [remoteMediaState, setRemoteMediaState] = useState({
+    audioEnabled: true,
+    videoEnabled: true,
+    isSharingScreen: false,
+  });
+
+  const [stream, setStream] = useState(null);
+  const [previewStream, setPreviewStream] = useState(null);
+  const [remoteStream, setRemoteStream] = useState(null);
+  const [mediaReady, setMediaReady] = useState(false);
+  const [mediaError, setMediaError] = useState('');
+  const [mediaNotice, setMediaNotice] = useState('');
+  const [isEmbedded] = useState(() => {
+    try {
+      return window.self !== window.top;
+    } catch (e) {
+      return true;
+    }
+  });
+
+  const [audioDevices, setAudioDevices] = useState([]);
+  const [videoDevices, setVideoDevices] = useState([]);
+  const [selectedAudioId, setSelectedAudioId] = useState('');
+  const [selectedVideoId, setSelectedVideoId] = useState('');
+
   const [roomParticipants, setRoomParticipants] = useState([]);
   const [roomId, setRoomId] = useState(initialRoom);
   const [joinedRoom, setJoinedRoom] = useState(false);
+  const [pinnedId, setPinnedId] = useState(null);
+  const [meetingStartedAt, setMeetingStartedAt] = useState(null);
+  const [toast, setToast] = useState(null);
+
   const [isSharingScreen, setIsSharingScreen] = useState(false);
-  const [mediaError, setMediaError] = useState('');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
-  const [name, setName] = useState('');
+  const [name, setNameState] = useState(readSavedName);
   const [call, setCall] = useState({});
   const [me, setMe] = useState('');
 
   const myVideo = useRef();
   const userVideo = useRef();
-  const connectionRef = useRef();
-  const localStreamRef = useRef();
-  const displayStreamRef = useRef();
-  const activePeerId = useRef();
+  const connectionRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const displayStreamRef = useRef(null);
+  const activePeerId = useRef(null);
+  const iceServersRef = useRef(DEFAULT_ICE_SERVERS);
   const nameRef = useRef(name);
-  nameRef.current = name;
   const roomPeers = useRef({});
+  const roomReconnectTimers = useRef({});
+  const roomReconnectCounts = useRef({});
   const roomIdRef = useRef('');
+  const meRef = useRef('');
+  const audioEnabledRef = useRef(audioEnabled);
+  const videoEnabledRef = useRef(videoEnabled);
+  const sharingRef = useRef(isSharingScreen);
+  const toastTimerRef = useRef(null);
+
+  nameRef.current = name;
+  audioEnabledRef.current = audioEnabled;
+  videoEnabledRef.current = videoEnabled;
+  sharingRef.current = isSharingScreen;
+
+  const showToast = useCallback((message, type = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ id: Date.now(), message, type });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3600);
+  }, []);
+
+  const setName = useCallback((nextName) => {
+    setNameState(nextName);
+    writeSavedName(nextName);
+  }, []);
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      setAudioDevices(devices.filter((d) => d.kind === 'audioinput'));
+      setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
+    } catch (error) {
+      // Ignore device enumeration errors on restricted browsers
+    }
+  }, []);
+
+  const getOutgoingStream = useCallback(() => {
+    const localStream = localStreamRef.current;
+    const screenTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
+    if (screenTrack) {
+      const audioTracks = localStream ? localStream.getAudioTracks() : [];
+      return new MediaStream([...audioTracks, screenTrack]);
+    }
+    return localStream || null;
+  }, []);
+
+  const fetchIceServers = useCallback(async () => {
+    try {
+      const response = await fetch(ICE_SERVERS_URL, { cache: 'no-store' });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        iceServersRef.current = data.iceServers;
+        setTurnEnabled(Boolean(data.turnEnabled));
+      }
+      return data;
+    } catch (error) {
+      return null;
+    }
+  }, []);
+
+  const attachTrackToActivePeers = useCallback((track, ownerStream) => {
+    if (!track || !ownerStream) return;
+    if (connectionRef.current && !connectionRef.current.destroyed) {
+      try { connectionRef.current.addTrack(track, ownerStream); } catch (e) { /* ignore */ }
+    }
+    Object.values(roomPeers.current).forEach((peer) => {
+      if (peer && !peer.destroyed) {
+        try { peer.addTrack(track, ownerStream); } catch (e) { /* ignore */ }
+      }
+    });
+  }, []);
+
+  const dismissMediaAlert = useCallback(() => {
+    setMediaError('');
+    setMediaNotice('');
+  }, []);
+
+  const acquireMedia = useCallback(async (audioDeviceId = '', videoDeviceId = '', mode = 'both') => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setMediaNotice('Camera and microphone require HTTPS or a modern browser. Continuing in listen-only mode.');
+      setAudioEnabled(false);
+      setVideoEnabled(false);
+      setMediaReady(true);
+      return null;
+    }
+
+    setMediaError('');
+    setMediaNotice('');
+
+    const audioConstraint = audioDeviceId ? { deviceId: { exact: audioDeviceId } } : true;
+    const videoConstraint = videoDeviceId
+      ? { deviceId: { exact: videoDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { width: { ideal: 1280 }, height: { ideal: 720 } };
+
+    let acquired = null;
+    let lastError = null;
+
+    if (mode === 'both') {
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: audioConstraint });
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!acquired && (mode === 'both' || mode === 'audio')) {
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
+        if (mode === 'both') {
+          setMediaNotice('Camera unavailable or blocked — connected with microphone only.');
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!acquired && (mode === 'both' || mode === 'video')) {
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+        if (mode === 'both') {
+          setMediaNotice('Microphone unavailable or blocked — connected with camera only.');
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (acquired) {
+      const existingTracks = localStreamRef.current ? localStreamRef.current.getTracks() : [];
+      const newTracks = acquired.getTracks();
+
+      let mergedStream = acquired;
+      if (mode !== 'both' && localStreamRef.current) {
+        const merged = new MediaStream(existingTracks);
+        newTracks.forEach((track) => {
+          const sameKind = merged.getTracks().filter((t) => t.kind === track.kind);
+          sameKind.forEach((oldTrack) => {
+            merged.removeTrack(oldTrack);
+            oldTrack.stop();
+          });
+          merged.addTrack(track);
+          attachTrackToActivePeers(track, merged);
+        });
+        mergedStream = merged;
+      } else {
+        existingTracks.forEach((t) => t.stop());
+      }
+
+      localStreamRef.current = mergedStream;
+      setStream(mergedStream);
+      if (!displayStreamRef.current) {
+        setPreviewStream(mergedStream);
+      }
+
+      const vTrack = mergedStream.getVideoTracks()[0];
+      const aTrack = mergedStream.getAudioTracks()[0];
+      setVideoEnabled(Boolean(vTrack && vTrack.enabled));
+      setAudioEnabled(Boolean(aTrack && aTrack.enabled));
+      if (vTrack && vTrack.getSettings().deviceId) setSelectedVideoId(vTrack.getSettings().deviceId);
+      if (aTrack && aTrack.getSettings().deviceId) setSelectedAudioId(aTrack.getSettings().deviceId);
+      await refreshDevices();
+    } else {
+      setVideoEnabled(false);
+      setAudioEnabled(false);
+      const isDenied = lastError && (lastError.name === 'NotAllowedError' || lastError.name === 'SecurityError');
+      const policyBlocked = Boolean(
+        document.featurePolicy
+        && typeof document.featurePolicy.allowsFeature === 'function'
+        && (!document.featurePolicy.allowsFeature('camera') || !document.featurePolicy.allowsFeature('microphone')),
+      );
+
+      if (isEmbedded && (isDenied || policyBlocked)) {
+        setMediaNotice(
+          'Camera and microphone are blocked inside this embedded preview frame. Open VideoMeet in a new tab to use your camera and mic, or continue in listen-only mode.',
+        );
+      } else if (isDenied) {
+        setMediaNotice(
+          'Camera and microphone permission was denied. Allow access in your browser site settings and click Retry, or continue in listen-only mode.',
+        );
+      } else {
+        setMediaNotice(
+          'No camera or microphone detected. You can continue in listen-only mode or share your screen.',
+        );
+      }
+    }
+
+    setMediaReady(true);
+    return acquired;
+  }, [attachTrackToActivePeers, isEmbedded, refreshDevices]);
+
+  const clearPeerTimer = (participantId) => {
+    if (roomReconnectTimers.current[participantId]) {
+      clearTimeout(roomReconnectTimers.current[participantId]);
+      delete roomReconnectTimers.current[participantId];
+    }
+  };
+
+  const attachPeerMonitoring = useCallback((peer, onStateChange, onAutoReconnect) => {
+    const pc = peer._pc;
+    if (!pc) return;
+    const handleState = () => {
+      const state = pc.iceConnectionState || pc.connectionState;
+      if (state === 'connected' || state === 'completed') {
+        onStateChange('connected');
+      } else if (state === 'checking' || state === 'new') {
+        onStateChange('connecting');
+      } else if (state === 'disconnected') {
+        onStateChange('reconnecting');
+        if (onAutoReconnect) onAutoReconnect(3500);
+      } else if (state === 'failed') {
+        onStateChange('failed');
+        if (onAutoReconnect) onAutoReconnect(500);
+      }
+    };
+    pc.addEventListener('iceconnectionstatechange', handleState);
+    pc.addEventListener('connectionstatechange', handleState);
+  }, []);
+
+  const createRoomPeer = useCallback((participantId, initiator, participantMeta = {}) => {
+    if (!participantId) return null;
+    if (roomPeers.current[participantId]) return roomPeers.current[participantId];
+
+    const outgoing = getOutgoingStream();
+    const peerOptions = {
+      initiator,
+      trickle: true,
+      config: { iceServers: iceServersRef.current },
+      ...(outgoing ? { stream: outgoing } : {}),
+    };
+
+    const peer = new Peer(peerOptions);
+
+    const updateParticipant = (patch) => {
+      setRoomParticipants((current) => {
+        const exists = current.some((p) => p.id === participantId);
+        if (!exists) {
+          return [...current, {
+            id: participantId,
+            name: participantMeta.name || 'Participant',
+            audioEnabled: participantMeta.audioEnabled !== undefined ? participantMeta.audioEnabled : true,
+            videoEnabled: participantMeta.videoEnabled !== undefined ? participantMeta.videoEnabled : true,
+            isSharingScreen: Boolean(participantMeta.isSharingScreen),
+            connectionState: 'connecting',
+            ...patch,
+          }];
+        }
+        return current.map((p) => (p.id === participantId ? { ...p, ...patch } : p));
+      });
+    };
+
+    peer.on('signal', (signal) => {
+      socket.emit('room-signal', {
+        roomId: roomIdRef.current,
+        to: participantId,
+        signal,
+        name: nameRef.current || 'Guest',
+      });
+    });
+
+    peer.on('stream', (remote) => {
+      clearPeerTimer(participantId);
+      roomReconnectCounts.current[participantId] = 0;
+      updateParticipant({ stream: remote, connectionState: 'connected' });
+    });
+
+    peer.on('connect', () => {
+      clearPeerTimer(participantId);
+      roomReconnectCounts.current[participantId] = 0;
+      updateParticipant({ connectionState: 'connected' });
+    });
+
+    peer.on('close', () => {
+      clearPeerTimer(participantId);
+      delete roomPeers.current[participantId];
+    });
+
+    peer.on('error', () => {
+      updateParticipant({ connectionState: 'failed' });
+    });
+
+    attachPeerMonitoring(
+      peer,
+      (connectionState) => updateParticipant({ connectionState }),
+      (delayMs) => {
+        clearPeerTimer(participantId);
+        const attempts = roomReconnectCounts.current[participantId] || 0;
+        if (attempts >= 2) return;
+        roomReconnectTimers.current[participantId] = setTimeout(() => {
+          if (!roomIdRef.current || !roomPeers.current[participantId]) return;
+          const pc = roomPeers.current[participantId]._pc;
+          if (pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) return;
+          roomReconnectCounts.current[participantId] = attempts + 1;
+          const shouldInitiate = meRef.current && meRef.current < participantId;
+          try { roomPeers.current[participantId].destroy(); } catch (e) { /* ignore */ }
+          delete roomPeers.current[participantId];
+          createRoomPeer(participantId, Boolean(shouldInitiate), participantMeta);
+        }, delayMs);
+      },
+    );
+
+    roomPeers.current[participantId] = peer;
+    updateParticipant({ connectionState: 'connecting' });
+    return peer;
+  }, [attachPeerMonitoring, getOutgoingStream]);
+
+  const reconnectRoomPeer = useCallback((participantId) => {
+    const existing = roomPeers.current[participantId];
+    const meta = roomParticipants.find((p) => p.id === participantId) || {};
+    clearPeerTimer(participantId);
+    if (existing) {
+      try { existing.destroy(); } catch (e) { /* ignore */ }
+      delete roomPeers.current[participantId];
+    }
+    roomReconnectCounts.current[participantId] = 0;
+    const shouldInitiate = meRef.current ? meRef.current < participantId : true;
+    createRoomPeer(participantId, shouldInitiate, meta);
+    showToast(`Reconnecting to ${meta.name || 'participant'}…`, 'info');
+  }, [createRoomPeer, roomParticipants, showToast]);
 
   useEffect(() => {
     if (myVideo.current && stream) myVideo.current.srcObject = stream;
@@ -45,211 +422,411 @@ const ContextProvider = ({ children }) => {
 
   useEffect(() => {
     let mounted = true;
-    const handleMe = (id) => setMe(id);
+    let iceRefreshTimer = null;
+
+    const initIce = async () => {
+      const data = await fetchIceServers();
+      if (mounted && data && data.ttlSeconds) {
+        const refreshMs = Math.max(data.ttlSeconds * 0.75 * 1000, 60000);
+        iceRefreshTimer = setInterval(fetchIceServers, refreshMs);
+      }
+    };
+    initIce();
+    acquireMedia();
+
+    const handleMe = (id) => {
+      meRef.current = id;
+      setMe(id);
+    };
+
     const handleSocketConnect = () => {
+      setSocketStatus('connected');
       if (roomIdRef.current) {
-        Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+        Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
         roomPeers.current = {};
         setRoomParticipants([]);
         setJoinedRoom(false);
-        socket.emit('room-join', { roomId: roomIdRef.current, name: nameRef.current || 'Guest' });
+        socket.emit('room-join', {
+          roomId: roomIdRef.current,
+          name: nameRef.current || 'Guest',
+          audioEnabled: audioEnabledRef.current,
+          videoEnabled: videoEnabledRef.current,
+          isSharingScreen: sharingRef.current,
+        });
       }
     };
+
     const handleSocketDisconnect = () => {
-      Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+      setSocketStatus('reconnecting');
+      Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
       roomPeers.current = {};
       setRoomParticipants([]);
       setJoinedRoom(false);
     };
+
+    const handleConnectError = () => {
+      setSocketStatus('reconnecting');
+    };
+
     const handleIncomingCall = ({ from, name: callerName, signal }) => {
       setCall({ isReceivingCall: true, from, name: callerName, signal });
+      showToast(`${callerName || 'Someone'} is calling you`, 'info');
     };
+
     const handleCallAccepted = (signal) => {
       if (!connectionRef.current) return;
       setCallAccepted(true);
+      setDirectPeerState('connecting');
+      setMeetingStartedAt((prev) => prev || Date.now());
       connectionRef.current.signal(signal);
     };
+
+    const handleCallMediaState = ({ audioEnabled: remoteAudio, videoEnabled: remoteVideo, isSharingScreen: remoteScreen }) => {
+      setRemoteMediaState((prev) => ({
+        audioEnabled: remoteAudio !== undefined ? remoteAudio : prev.audioEnabled,
+        videoEnabled: remoteVideo !== undefined ? remoteVideo : prev.videoEnabled,
+        isSharingScreen: remoteScreen !== undefined ? remoteScreen : prev.isSharingScreen,
+      }));
+    };
+
     const handleCallEnded = () => {
-      if (connectionRef.current) connectionRef.current.destroy();
+      if (connectionRef.current) {
+        try { connectionRef.current.destroy(); } catch (e) { /* ignore */ }
+      }
       connectionRef.current = null;
       activePeerId.current = null;
       setCallAccepted(false);
       setCallEnded(true);
+      setDirectPeerState('idle');
       setRemoteStream(null);
+      setRemoteMediaState({ audioEnabled: true, videoEnabled: true, isSharingScreen: false });
       setCall({});
+      setPinnedId((prev) => (prev === 'direct-remote' ? null : prev));
+      if (!roomIdRef.current) setMeetingStartedAt(null);
+      showToast('Call ended', 'info');
     };
+
+    const handleCallError = ({ message }) => {
+      setDirectPeerState('idle');
+      setMediaError(message || 'Unable to complete the call.');
+      showToast(message || 'Call failed', 'error');
+      if (connectionRef.current) {
+        try { connectionRef.current.destroy(); } catch (e) { /* ignore */ }
+        connectionRef.current = null;
+      }
+      activePeerId.current = null;
+    };
+
     const handleRoomUsers = (users) => {
       if (!mounted) return;
-      (users || []).forEach((participant) => createRoomPeer(participant.id, true, participant.name));
+      (users || []).forEach((participant) => {
+        createRoomPeer(participant.id, true, participant);
+      });
       setJoinedRoom(true);
+      setMeetingStartedAt((prev) => prev || Date.now());
     };
+
+    const handleRoomUserJoined = (participant) => {
+      if (!participant || !participant.id) return;
+      setRoomParticipants((current) => (
+        current.some((p) => p.id === participant.id)
+          ? current
+          : [...current, {
+            id: participant.id,
+            name: participant.name || 'Participant',
+            audioEnabled: participant.audioEnabled !== undefined ? participant.audioEnabled : true,
+            videoEnabled: participant.videoEnabled !== undefined ? participant.videoEnabled : true,
+            isSharingScreen: Boolean(participant.isSharingScreen),
+            connectionState: 'connecting',
+          }]
+      ));
+      showToast(`${participant.name || 'Participant'} joined the room`, 'info');
+    };
+
     const handleRoomUserRenamed = ({ id, name: participantName }) => {
-      setRoomParticipants((current) => current.map((participant) => participant.id === id ? { ...participant, name: participantName || 'Participant' } : participant));
+      setRoomParticipants((current) => current.map((p) => (
+        p.id === id ? { ...p, name: participantName || 'Participant' } : p
+      )));
     };
-    const handleRoomUserJoined = ({ id, name: participantName }) => {
-      setRoomParticipants((current) => current.some((p) => p.id === id) ? current : [...current, { id, name: participantName || 'Participant' }]);
+
+    const handleRoomMediaState = ({ id, audioEnabled: a, videoEnabled: v, isSharingScreen: s }) => {
+      setRoomParticipants((current) => current.map((p) => (
+        p.id === id
+          ? {
+            ...p,
+            audioEnabled: a !== undefined ? a : p.audioEnabled,
+            videoEnabled: v !== undefined ? v : p.videoEnabled,
+            isSharingScreen: s !== undefined ? s : p.isSharingScreen,
+          }
+          : p
+      )));
     };
-    const handleRoomSignal = ({ from, signal, name: participantName }) => {
+
+    const handleRoomSignal = ({ from, signal, name: participantName, audioEnabled: a, videoEnabled: v, isSharingScreen: s }) => {
       if (!from || !signal) return;
       let peer = roomPeers.current[from];
-      if (!peer) peer = createRoomPeer(from, false, participantName);
-      if (peer) peer.signal(signal);
+      if (!peer) {
+        peer = createRoomPeer(from, false, {
+          name: participantName,
+          audioEnabled: a,
+          videoEnabled: v,
+          isSharingScreen: s,
+        });
+      }
+      if (peer && !peer.destroyed) {
+        try {
+          peer.signal(signal);
+        } catch (err) {
+          // Ignore stale signal if peer already closed
+        }
+      }
     };
+
     const handleRoomUserLeft = ({ id }) => {
+      clearPeerTimer(id);
       const peer = roomPeers.current[id];
-      if (peer) peer.destroy();
+      if (peer) {
+        try { peer.destroy(); } catch (e) { /* ignore */ }
+      }
       delete roomPeers.current[id];
-      setRoomParticipants((current) => current.filter((p) => p.id !== id));
+      setPinnedId((prev) => (prev === id ? null : prev));
+      setRoomParticipants((current) => {
+        const target = current.find((p) => p.id === id);
+        if (target) showToast(`${target.name || 'Participant'} left the room`, 'info');
+        return current.filter((p) => p.id !== id);
+      });
+    };
+
+    const handleRoomError = ({ code, message }) => {
+      setMediaError(message || 'Room error occurred.');
+      showToast(message || 'Room error', 'error');
+      if (code === 'ROOM_FULL' || code === 'INVALID_ROOM') {
+        roomIdRef.current = '';
+        setJoinedRoom(false);
+        setRoomId('');
+        setMeetingStartedAt(null);
+        window.history.replaceState({}, '', window.location.pathname);
+      }
     };
 
     socket.on('me', handleMe);
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
+    socket.on('connect_error', handleConnectError);
     socket.on('callUser', handleIncomingCall);
     socket.on('callAccepted', handleCallAccepted);
+    socket.on('call-media-state', handleCallMediaState);
     socket.on('callEnded', handleCallEnded);
+    socket.on('call-error', handleCallError);
     socket.on('room-users', handleRoomUsers);
     socket.on('room-user-joined', handleRoomUserJoined);
     socket.on('room-user-renamed', handleRoomUserRenamed);
+    socket.on('room-media-state', handleRoomMediaState);
     socket.on('room-signal', handleRoomSignal);
     socket.on('room-user-left', handleRoomUserLeft);
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setMediaError('Camera and microphone access requires a modern browser and a secure connection (HTTPS).');
-    } else {
-      navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-        .then((currentStream) => {
-          if (mounted) {
-            localStreamRef.current = currentStream;
-            setStream(currentStream);
-            setPreviewStream(currentStream);
-          } else currentStream.getTracks().forEach((track) => track.stop());
-        })
-        .catch((error) => {
-          if (!mounted) return;
-          setMediaError(error && error.name === 'NotAllowedError'
-            ? 'Camera and microphone permission was denied. Allow access in your browser settings and refresh.'
-            : 'Unable to access your camera or microphone. Check that they are connected and not being used by another app.');
-        });
-    }
+    socket.on('room-error', handleRoomError);
 
     return () => {
       mounted = false;
+      if (iceRefreshTimer) clearInterval(iceRefreshTimer);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       socket.off('me', handleMe);
       socket.off('connect', handleSocketConnect);
       socket.off('disconnect', handleSocketDisconnect);
+      socket.off('connect_error', handleConnectError);
       socket.off('callUser', handleIncomingCall);
       socket.off('callAccepted', handleCallAccepted);
+      socket.off('call-media-state', handleCallMediaState);
       socket.off('callEnded', handleCallEnded);
+      socket.off('call-error', handleCallError);
       socket.off('room-users', handleRoomUsers);
       socket.off('room-user-joined', handleRoomUserJoined);
       socket.off('room-user-renamed', handleRoomUserRenamed);
+      socket.off('room-media-state', handleRoomMediaState);
       socket.off('room-signal', handleRoomSignal);
       socket.off('room-user-left', handleRoomUserLeft);
+      socket.off('room-error', handleRoomError);
+      Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
       if (connectionRef.current) connectionRef.current.destroy();
       Object.values(roomPeers.current).forEach((peer) => peer.destroy());
       if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
       if (localStreamRef.current) localStreamRef.current.getTracks().forEach((track) => track.stop());
     };
-    // Socket listeners and media acquisition are initialized once per provider.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [acquireMedia, createRoomPeer, fetchIceServers, showToast]);
 
   useEffect(() => {
-    if (stream && roomId && roomId !== roomIdRef.current) {
+    if (mediaReady && roomId && roomId !== roomIdRef.current) {
       roomIdRef.current = roomId;
-      socket.emit('room-join', { roomId, name: name || 'Guest' });
-    } else if (stream && roomId && roomId === roomIdRef.current) {
+      socket.emit('room-join', {
+        roomId,
+        name: nameRef.current || 'Guest',
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: videoEnabledRef.current,
+        isSharingScreen: sharingRef.current,
+      });
+    } else if (mediaReady && roomId && roomId === roomIdRef.current) {
       socket.emit('room-update-name', { name: name || 'Guest' });
     }
-  }, [stream, roomId, name]);
+  }, [mediaReady, roomId, name]);
 
-  const getOutgoingStream = () => {
-    const localStream = localStreamRef.current;
-    const screenTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
-    if (!localStream || !screenTrack) return localStream;
-    return new MediaStream([...localStream.getAudioTracks(), screenTrack]);
-  };
-
-  const createRoomPeer = (participantId, initiator, participantName) => {
-    const localStream = getOutgoingStream();
-    if (!localStream || !participantId || roomPeers.current[participantId]) return roomPeers.current[participantId];
-    const peer = new Peer({ initiator, trickle: false, stream: localStream });
-    peer.on('signal', (signal) => socket.emit('room-signal', {
-      roomId: roomIdRef.current, to: participantId, signal, name: nameRef.current || 'Guest',
-    }));
-    peer.on('stream', (remote) => {
-      setRoomParticipants((current) => {
-        const existing = current.find((p) => p.id === participantId);
-        if (existing) return current.map((p) => p.id === participantId ? { ...p, stream: remote } : p);
-        return [...current, { id: participantId, name: participantName || 'Participant', stream: remote }];
-      });
-    });
-    peer.on('close', () => setRoomParticipants((current) => current.filter((p) => p.id !== participantId)));
-    peer.on('error', () => setMediaError('A room participant connection failed. Check the network and try rejoining.'));
-    roomPeers.current[participantId] = peer;
-    setRoomParticipants((current) => current.some((p) => p.id === participantId) ? current : [...current, { id: participantId, name: participantName || 'Participant' }]);
-    return peer;
-  };
-
-  const joinRoom = (requestedRoomId) => {
-    const cleanId = (requestedRoomId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
-    if (!cleanId) {
-      setMediaError('Enter a valid room name to join.');
-      return;
-    }
-    if (roomIdRef.current === cleanId) return;
-    if (roomIdRef.current && roomIdRef.current !== cleanId) leaveRoom();
-    roomIdRef.current = '';
-    setRoomParticipants([]);
-    setJoinedRoom(false);
-    setRoomId(cleanId);
-    window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(cleanId)}`);
-    if (stream) {
-      roomIdRef.current = cleanId;
-      socket.emit('room-join', { roomId: cleanId, name: name || 'Guest' });
-    }
-  };
-
-  const leaveRoom = () => {
+  const leaveRoom = useCallback(() => {
     if (roomIdRef.current) socket.emit('room-leave', { roomId: roomIdRef.current });
-    Object.values(roomPeers.current).forEach((peer) => peer.destroy());
+    Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
+    Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
     roomPeers.current = {};
     roomIdRef.current = '';
     setRoomParticipants([]);
     setJoinedRoom(false);
     setRoomId('');
+    setPinnedId(null);
+    if (!activePeerId.current) setMeetingStartedAt(null);
     window.history.replaceState({}, '', window.location.pathname);
+  }, []);
+
+  const joinRoom = useCallback((requestedRoomId) => {
+    const cleanId = (requestedRoomId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    if (!cleanId) {
+      setMediaError('Enter a valid room name (letters, numbers, hyphens, or underscores).');
+      return;
+    }
+    if (roomIdRef.current === cleanId) return;
+    if (roomIdRef.current && roomIdRef.current !== cleanId) leaveRoom();
+    roomIdRef.current = '';
+    setMediaError('');
+    setRoomParticipants([]);
+    setJoinedRoom(false);
+    setRoomId(cleanId);
+    window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(cleanId)}`);
+    if (mediaReady) {
+      roomIdRef.current = cleanId;
+      socket.emit('room-join', {
+        roomId: cleanId,
+        name: nameRef.current || 'Guest',
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: videoEnabledRef.current,
+        isSharingScreen: sharingRef.current,
+      });
+    }
+  }, [leaveRoom, mediaReady]);
+
+  const emitMediaState = (next) => {
+    if (roomIdRef.current) socket.emit('room-media-state', next);
+    if (activePeerId.current) socket.emit('call-media-state', next);
   };
 
-  const toggleAudio = () => {
-    const track = stream && stream.getAudioTracks()[0];
-    if (!track) return;
+  const toggleAudio = async () => {
+    const track = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
+    if (!track) {
+      const acquired = await acquireMedia(selectedAudioId, selectedVideoId, 'audio');
+      if (acquired) emitMediaState({ audioEnabled: true });
+      return;
+    }
     track.enabled = !track.enabled;
     setAudioEnabled(track.enabled);
+    emitMediaState({ audioEnabled: track.enabled });
   };
 
-  const toggleVideo = () => {
-    const track = stream && stream.getVideoTracks()[0];
-    if (!track) return;
+  const toggleVideo = async () => {
+    const track = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
+    if (!track) {
+      const acquired = await acquireMedia(selectedAudioId, selectedVideoId, 'video');
+      if (acquired) emitMediaState({ videoEnabled: true });
+      return;
+    }
     track.enabled = !track.enabled;
     setVideoEnabled(track.enabled);
+    emitMediaState({ videoEnabled: track.enabled });
   };
 
-  const stopScreenShare = () => {
+  const replaceTrackInPeers = (oldTrack, newTrack, targetStream) => {
+    if (!oldTrack || !newTrack || !targetStream) return;
+    if (connectionRef.current && !connectionRef.current.destroyed) {
+      try { connectionRef.current.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+    }
+    Object.values(roomPeers.current).forEach((peer) => {
+      if (peer && !peer.destroyed) {
+        try { peer.replaceTrack(oldTrack, newTrack, targetStream); } catch (e) { /* ignore */ }
+      }
+    });
+  };
+
+  const switchAudioDevice = async (deviceId) => {
+    setSelectedAudioId(deviceId);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      const nextAudioStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+      const newTrack = nextAudioStream.getAudioTracks()[0];
+      const oldTrack = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
+      if (newTrack && localStreamRef.current) {
+        newTrack.enabled = audioEnabledRef.current;
+        if (oldTrack) {
+          replaceTrackInPeers(oldTrack, newTrack, localStreamRef.current);
+          localStreamRef.current.removeTrack(oldTrack);
+          oldTrack.stop();
+        }
+        localStreamRef.current.addTrack(newTrack);
+        showToast('Microphone updated', 'success');
+      }
+    } catch (error) {
+      showToast('Could not switch microphone', 'error');
+    }
+  };
+
+  const switchVideoDevice = async (deviceId) => {
+    setSelectedVideoId(deviceId);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      const nextVideoStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      const newTrack = nextVideoStream.getVideoTracks()[0];
+      const oldTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
+      if (newTrack && localStreamRef.current) {
+        newTrack.enabled = videoEnabledRef.current;
+        if (oldTrack && !displayStreamRef.current) {
+          replaceTrackInPeers(oldTrack, newTrack, localStreamRef.current);
+        }
+        if (oldTrack) {
+          localStreamRef.current.removeTrack(oldTrack);
+          oldTrack.stop();
+        }
+        localStreamRef.current.addTrack(newTrack);
+        if (!displayStreamRef.current) {
+          const refreshed = new MediaStream(localStreamRef.current.getTracks());
+          localStreamRef.current = refreshed;
+          setStream(refreshed);
+          setPreviewStream(refreshed);
+        }
+        showToast('Camera updated', 'success');
+      }
+    } catch (error) {
+      showToast('Could not switch camera', 'error');
+    }
+  };
+
+  const stopScreenShare = useCallback(() => {
     const displayTrack = displayStreamRef.current && displayStreamRef.current.getVideoTracks()[0];
-    const cameraTrack = stream && stream.getVideoTracks()[0];
-    if (displayTrack && cameraTrack) {
-      if (connectionRef.current) connectionRef.current.replaceTrack(displayTrack, cameraTrack, stream);
+    const cameraTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
+    if (displayTrack && cameraTrack && localStreamRef.current) {
+      replaceTrackInPeers(displayTrack, cameraTrack, localStreamRef.current);
+    } else if (displayTrack && displayStreamRef.current) {
+      if (connectionRef.current && !connectionRef.current.destroyed) {
+        try { connectionRef.current.removeTrack(displayTrack, displayStreamRef.current); } catch (e) { /* ignore */ }
+      }
       Object.values(roomPeers.current).forEach((peer) => {
-        try { peer.replaceTrack(displayTrack, cameraTrack, stream); } catch (error) { /* peer may already be closing */ }
+        if (peer && !peer.destroyed) {
+          try { peer.removeTrack(displayTrack, displayStreamRef.current); } catch (e) { /* ignore */ }
+        }
       });
     }
     if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
     displayStreamRef.current = null;
-    setPreviewStream(stream);
+    setPreviewStream(localStreamRef.current);
     setIsSharingScreen(false);
-  };
+    setPinnedId((prev) => (prev === 'local' ? null : prev));
+    emitMediaState({ isSharingScreen: false });
+  }, []);
 
   const startScreenShare = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -259,85 +836,209 @@ const ContextProvider = ({ children }) => {
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const displayTrack = displayStream.getVideoTracks()[0];
-      const cameraTrack = stream && stream.getVideoTracks()[0];
-      if (!displayTrack || !cameraTrack) {
+      const cameraTrack = localStreamRef.current && localStreamRef.current.getVideoTracks()[0];
+
+      if (!displayTrack) {
         displayStream.getTracks().forEach((track) => track.stop());
-        setMediaError('Your camera must be available before sharing your screen.');
         return;
       }
-      if (connectionRef.current) connectionRef.current.replaceTrack(cameraTrack, displayTrack, stream);
-      Object.values(roomPeers.current).forEach((peer) => {
-        try { peer.replaceTrack(cameraTrack, displayTrack, stream); } catch (error) { /* peer may still be negotiating */ }
-      });
+
+      if (cameraTrack && localStreamRef.current) {
+        replaceTrackInPeers(cameraTrack, displayTrack, localStreamRef.current);
+      } else {
+        if (connectionRef.current && !connectionRef.current.destroyed) {
+          try { connectionRef.current.addTrack(displayTrack, displayStream); } catch (e) { /* ignore */ }
+        }
+        Object.values(roomPeers.current).forEach((peer) => {
+          if (peer && !peer.destroyed) {
+            try { peer.addTrack(displayTrack, displayStream); } catch (e) { /* ignore */ }
+          }
+        });
+      }
+
       displayStreamRef.current = displayStream;
       setPreviewStream(displayStream);
       displayTrack.onended = stopScreenShare;
       setIsSharingScreen(true);
       setMediaError('');
+      emitMediaState({ isSharingScreen: true });
+      showToast('Screen sharing started', 'success');
     } catch (error) {
-      if (error && error.name !== 'NotAllowedError') setMediaError('Unable to start screen sharing. Check browser permissions and try again.');
+      if (error && error.name !== 'NotAllowedError') {
+        setMediaError('Unable to start screen sharing. Check browser permissions and try again.');
+      }
     }
   };
 
   const answerCall = () => {
-    if (!stream || !call.signal) {
-      setMediaError('Your camera and microphone must be ready before answering a call.');
+    if (!call.signal) {
+      setMediaError('No incoming call signal available.');
       return;
     }
     activePeerId.current = call.from;
     setCallAccepted(true);
     setCallEnded(false);
+    setDirectPeerState('connecting');
+    setMeetingStartedAt((prev) => prev || Date.now());
     setMediaError('');
-    const peer = new Peer({ initiator: false, trickle: false, stream: getOutgoingStream() });
+
+    const outgoing = getOutgoingStream();
+    const peer = new Peer({
+      initiator: false,
+      trickle: true,
+      config: { iceServers: iceServersRef.current },
+      ...(outgoing ? { stream: outgoing } : {}),
+    });
+
     peer.on('signal', (data) => socket.emit('answerCall', { signal: data, to: call.from }));
-    peer.on('stream', setRemoteStream);
-    peer.on('error', () => setMediaError('The peer connection encountered a problem. Check your network and try again.'));
+    peer.on('stream', (remote) => {
+      setRemoteStream(remote);
+      setDirectPeerState('connected');
+    });
+    peer.on('connect', () => setDirectPeerState('connected'));
+    peer.on('error', () => {
+      setDirectPeerState('failed');
+      setMediaError('The peer connection encountered a problem. Check your network and try again.');
+    });
+    attachPeerMonitoring(peer, setDirectPeerState);
     connectionRef.current = peer;
     peer.signal(call.signal);
+    socket.emit('call-media-state', {
+      audioEnabled: audioEnabledRef.current,
+      videoEnabled: videoEnabledRef.current,
+      isSharingScreen: sharingRef.current,
+    });
   };
 
   const callUser = (id) => {
-    if (!stream || !id || !id.trim()) {
-      setMediaError(!stream ? 'Allow camera and microphone access before starting a call.' : 'Enter the other participant’s call ID.');
+    if (!id || !id.trim()) {
+      setMediaError('Enter the other participant’s call ID.');
       return;
     }
-    activePeerId.current = id.trim();
+    const targetId = id.trim();
+    if (targetId === meRef.current) {
+      setMediaError('You cannot call your own call ID.');
+      return;
+    }
+    activePeerId.current = targetId;
     setCallAccepted(false);
     setCallEnded(false);
+    setDirectPeerState('calling');
     setRemoteStream(null);
     setMediaError('');
-    const peer = new Peer({ initiator: true, trickle: false, stream: getOutgoingStream() });
-    peer.on('signal', (data) => socket.emit('callUser', { userToCall: id.trim(), signalData: data, name }));
-    peer.on('stream', setRemoteStream);
-    peer.on('error', () => setMediaError('The peer connection encountered a problem. Check your network and try again.'));
+
+    const outgoing = getOutgoingStream();
+    const peer = new Peer({
+      initiator: true,
+      trickle: true,
+      config: { iceServers: iceServersRef.current },
+      ...(outgoing ? { stream: outgoing } : {}),
+    });
+
+    peer.on('signal', (data) => socket.emit('callUser', { userToCall: targetId, signalData: data, name: nameRef.current || 'Guest' }));
+    peer.on('stream', (remote) => {
+      setRemoteStream(remote);
+      setDirectPeerState('connected');
+    });
+    peer.on('connect', () => setDirectPeerState('connected'));
+    peer.on('error', () => {
+      setDirectPeerState('failed');
+      setMediaError('The peer connection encountered a problem. Check your network and try again.');
+    });
+    attachPeerMonitoring(peer, setDirectPeerState);
     connectionRef.current = peer;
   };
 
   const leaveCall = () => {
     if (activePeerId.current) socket.emit('endCall', { to: activePeerId.current });
-    if (connectionRef.current) connectionRef.current.destroy();
+    if (connectionRef.current) {
+      try { connectionRef.current.destroy(); } catch (e) { /* ignore */ }
+    }
     connectionRef.current = null;
     activePeerId.current = null;
     setCallAccepted(false);
     setCallEnded(true);
+    setDirectPeerState('idle');
     setRemoteStream(null);
+    setRemoteMediaState({ audioEnabled: true, videoEnabled: true, isSharingScreen: false });
     setCall({});
+    setPinnedId((prev) => (prev === 'direct-remote' ? null : prev));
+    if (!roomIdRef.current) setMeetingStartedAt(null);
   };
 
   const copyInviteLink = () => {
+    if (!roomId) return;
     const invite = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(invite).catch(() => setMediaError('Could not copy the invite link. Copy it from the browser address bar.'));
+      navigator.clipboard.writeText(invite)
+        .then(() => showToast('Invite link copied to clipboard', 'success'))
+        .catch(() => setMediaError('Could not copy the invite link. Copy it from the browser address bar.'));
+    }
+  };
+
+  const copyCallId = () => {
+    if (!me) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(me)
+        .then(() => showToast('Call ID copied to clipboard', 'success'))
+        .catch(() => setMediaError('Could not copy your call ID.'));
     }
   };
 
   return (
     <SocketContext.Provider value={{
-      call, callAccepted, myVideo, userVideo, stream, previewStream, remoteStream, roomParticipants,
-      roomId, joinedRoom, joinRoom, leaveRoom, copyInviteLink, isSharingScreen,
-      startScreenShare, stopScreenShare, mediaError, audioEnabled, videoEnabled,
-      toggleAudio, toggleVideo, name, setName, callEnded, me, callUser, leaveCall, answerCall,
-    }}>
+      socketStatus,
+      turnEnabled,
+      call,
+      callAccepted,
+      callEnded,
+      directPeerState,
+      remoteMediaState,
+      myVideo,
+      userVideo,
+      stream,
+      previewStream,
+      remoteStream,
+      mediaReady,
+      mediaError,
+      mediaNotice,
+      isEmbedded,
+      dismissMediaAlert,
+      audioDevices,
+      videoDevices,
+      selectedAudioId,
+      selectedVideoId,
+      acquireMedia,
+      switchAudioDevice,
+      switchVideoDevice,
+      roomParticipants,
+      roomId,
+      joinedRoom,
+      joinRoom,
+      leaveRoom,
+      reconnectRoomPeer,
+      pinnedId,
+      setPinnedId,
+      meetingStartedAt,
+      toast,
+      showToast,
+      copyInviteLink,
+      copyCallId,
+      isSharingScreen,
+      startScreenShare,
+      stopScreenShare,
+      audioEnabled,
+      videoEnabled,
+      toggleAudio,
+      toggleVideo,
+      name,
+      setName,
+      me,
+      callUser,
+      leaveCall,
+      answerCall,
+    }}
+    >
       {children}
     </SocketContext.Provider>
   );

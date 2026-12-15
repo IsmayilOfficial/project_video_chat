@@ -1,78 +1,276 @@
 import React, { useState, useContext } from 'react';
-import { Button, TextField, Grid, Typography, Container, Paper } from '@material-ui/core';
-import { CopyToClipboard } from 'react-copy-to-clipboard';
-import { Assignment, Phone, PhoneDisabled, Mic, MicOff, Videocam, VideocamOff, ScreenShare, StopScreenShare, MeetingRoom, Link } from '@material-ui/icons';
-import { makeStyles } from '@material-ui/core/styles';
+import {
+  Close,
+  Assignment,
+  Link as LinkIcon,
+  Mic,
+  MicOff,
+  Videocam,
+  VideocamOff,
+  ScreenShare,
+  Phone,
+  PhoneDisabled,
+  Refresh,
+} from '@material-ui/icons';
 import { SocketContext } from '../Context';
 
-const useStyles = makeStyles(() => ({
-  container: { width: '100%', margin: 0, padding: 0, minWidth: 0 },
-  paper: { padding: 22, borderRadius: 24, background: 'rgba(18, 25, 43, .78)', border: '1px solid rgba(151, 169, 207, .15)', boxShadow: '0 22px 70px rgba(0, 0, 0, .22)', color: '#f8fafc' },
-  section: { padding: '2px 0 20px', '& + &': { borderTop: '1px solid rgba(151, 169, 207, .13)', paddingTop: 20 } },
-  heading: { color: '#f3f6ff', fontSize: 15, fontWeight: 700, marginBottom: 5 },
-  helper: { color: '#8f9bb5', fontSize: 12, marginBottom: 15, lineHeight: 1.5 },
-  field: { marginBottom: 13, '& .MuiInputBase-root': { color: '#f8fafc', background: 'rgba(6, 12, 25, .55)', borderRadius: 10 }, '& .MuiInputLabel-root': { color: '#8f9bb5' }, '& .MuiOutlinedInput-notchedOutline': { borderColor: 'rgba(151, 169, 207, .24)' }, '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: 'rgba(151, 169, 207, .5)' } },
-  button: { minHeight: 44, borderRadius: 11, textTransform: 'none', fontWeight: 700, boxShadow: 'none' },
-  primary: { background: 'linear-gradient(100deg, #7357f5, #4b83f5)', color: '#fff', '&:hover': { background: 'linear-gradient(100deg, #684be9, #4076e8)', boxShadow: 'none' } },
-  secondary: { background: '#e65d78', color: '#fff', '&:hover': { background: '#d94c68' } },
-  deviceRow: { display: 'flex', gap: 10, marginBottom: 10 },
-  deviceButton: { flex: 1, minWidth: 0, minHeight: 42, borderRadius: 10, color: '#dbe4f8', background: 'rgba(90, 107, 145, .2)', textTransform: 'none', fontSize: 12, fontWeight: 700, boxShadow: 'none', '&:hover': { background: 'rgba(105, 123, 165, .3)', boxShadow: 'none' }, '&.Mui-disabled': { color: '#64708a', background: 'rgba(90, 107, 145, .08)' } },
-}));
-const Sidebar = ({ children }) => {
-  const { me, callAccepted, name, setName, callEnded, leaveCall, callUser, stream, audioEnabled, videoEnabled, toggleAudio, toggleVideo, startScreenShare, stopScreenShare, isSharingScreen, roomId, joinedRoom, joinRoom, leaveRoom } = useContext(SocketContext);
+const connectionLabel = (state) => {
+  if (state === 'connected') return 'Connected';
+  if (state === 'reconnecting') return 'Reconnecting…';
+  if (state === 'failed') return 'Connection issue';
+  if (state === 'calling') return 'Ringing…';
+  return 'Connecting…';
+};
+
+const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
+  const {
+    me,
+    name,
+    setName,
+    audioEnabled,
+    videoEnabled,
+    isSharingScreen,
+    roomId,
+    roomParticipants,
+    call,
+    callAccepted,
+    callEnded,
+    directPeerState,
+    remoteMediaState,
+    callUser,
+    leaveCall,
+    copyInviteLink,
+    copyCallId,
+    reconnectRoomPeer,
+    audioDevices,
+    videoDevices,
+    selectedAudioId,
+    selectedVideoId,
+    switchAudioDevice,
+    switchVideoDevice,
+  } = useContext(SocketContext);
+
   const [idToCall, setIdToCall] = useState('');
-  const [roomInput, setRoomInput] = useState(roomId || '');
-  const classes = useStyles();
-  const createRoom = () => {
-    const token = window.crypto && window.crypto.randomUUID
-      ? window.crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-      : Math.random().toString(36).slice(2, 14);
-    const id = `meet-${token}`;
-    setRoomInput(id);
-    joinRoom(id);
-  };
+
+  const participants = [
+    {
+      id: 'local',
+      name: `${name || 'You'} (You)`,
+      audioEnabled,
+      videoEnabled,
+      isSharingScreen,
+      status: 'Local media ready',
+    },
+    ...(callAccepted && !callEnded
+      ? [{
+        id: 'direct-remote',
+        name: call.name || 'Direct participant',
+        audioEnabled: remoteMediaState.audioEnabled,
+        videoEnabled: remoteMediaState.videoEnabled,
+        isSharingScreen: remoteMediaState.isSharingScreen,
+        status: connectionLabel(directPeerState),
+      }]
+      : []),
+    ...roomParticipants.map((p) => ({
+      id: p.id,
+      name: p.name || 'Participant',
+      audioEnabled: p.audioEnabled !== undefined ? p.audioEnabled : true,
+      videoEnabled: p.videoEnabled !== undefined ? p.videoEnabled : true,
+      isSharingScreen: Boolean(p.isSharingScreen),
+      status: connectionLabel(p.connectionState || (p.stream ? 'connected' : 'connecting')),
+      rawState: p.connectionState,
+      onReconnect: () => reconnectRoomPeer(p.id),
+    })),
+  ];
+
   return (
-    <Container className={classes.container}>
-      <Paper elevation={0} className={classes.paper}>
-        <form onSubmit={(event) => event.preventDefault()} autoComplete="off">
-          <Grid container>
-            <Grid item xs={12} className={classes.section}>
-              <Typography className={classes.heading}>Your profile</Typography>
-              <Typography className={classes.helper}>Choose the name other people will see.</Typography>
-              <TextField className={classes.field} label="Your name" value={name} onChange={(e) => setName(e.target.value)} fullWidth variant="outlined" size="small" />
-              <CopyToClipboard text={me || ''}><Button className={classes.button} variant="contained" fullWidth startIcon={<Assignment />}>Copy your call ID</Button></CopyToClipboard>
-            </Grid>
-            <Grid item xs={12} className={classes.section}>
-              <Typography className={classes.heading}>Meeting room</Typography>
-              <Typography className={classes.helper}>Create a room or join one with a room name. Share the invite link to bring others into the same call.</Typography>
-              <TextField className={classes.field} label="Room name" value={roomInput} onChange={(e) => setRoomInput(e.target.value)} fullWidth variant="outlined" size="small" />
-              <Button className={classes.button} variant="contained" fullWidth startIcon={<MeetingRoom />} onClick={createRoom}>Create new room</Button>
-              <div style={{ height: 9 }} />
-              <Button className={classes.button} variant="contained" fullWidth disabled={!roomInput.trim()} onClick={() => joinRoom(roomInput)}>Join room</Button>
-              {joinedRoom && <><div style={{ height: 9 }} /><CopyToClipboard text={`${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`}><Button className={classes.button} variant="contained" fullWidth startIcon={<Link />}>Copy room invite link</Button></CopyToClipboard><div style={{ height: 9 }} /><Button className={classes.button} variant="outlined" fullWidth onClick={leaveRoom}>Leave room</Button></>}
-            </Grid>
-            <Grid item xs={12} className={classes.section}>
-              <Typography className={classes.heading}>Audio, video & screen</Typography>
-              <Typography className={classes.helper}>Manage your devices and share your screen during a call or room meeting.</Typography>
-              <div className={classes.deviceRow}>
-                <Button className={classes.deviceButton} variant="contained" disabled={!stream} onClick={toggleAudio} startIcon={audioEnabled ? <Mic /> : <MicOff />}>{audioEnabled ? 'Mic on' : 'Mic off'}</Button>
-                <Button className={classes.deviceButton} variant="contained" disabled={!stream} onClick={toggleVideo} startIcon={videoEnabled ? <Videocam /> : <VideocamOff />}>{videoEnabled ? 'Camera on' : 'Camera off'}</Button>
-              </div>
-              <Button className={classes.deviceButton} variant="contained" disabled={!stream} fullWidth onClick={isSharingScreen ? stopScreenShare : startScreenShare} startIcon={isSharingScreen ? <StopScreenShare /> : <ScreenShare />}>{isSharingScreen ? 'Stop screen sharing' : 'Share your screen'}</Button>
-            </Grid>
-            <Grid item xs={12} className={classes.section}>
-              <Typography className={classes.heading}>Direct call</Typography>
-              <Typography className={classes.helper}>You can still call a participant directly using their personal call ID.</Typography>
-              <TextField className={classes.field} label="Participant call ID" value={idToCall} onChange={(e) => setIdToCall(e.target.value)} fullWidth variant="outlined" size="small" />
-              {callAccepted && !callEnded
-                ? <Button className={classes.button} variant="contained" fullWidth startIcon={<PhoneDisabled />} onClick={leaveCall} classes={{ contained: classes.secondary }}>End call</Button>
-                : <Button className={classes.button} variant="contained" fullWidth startIcon={<Phone />} onClick={() => callUser(idToCall)} classes={{ contained: classes.primary }} disabled={!idToCall.trim()}>Call participant</Button>}
-            </Grid>
-          </Grid>
-        </form>
+    <aside className="vm-drawer" aria-label="Meeting sidebar">
+      <div className="vm-drawer-header">
+        <div className="vm-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'participants'}
+            className={`vm-tab ${activeTab === 'participants' ? 'vm-tab--active' : ''}`}
+            onClick={() => onChangeTab('participants')}
+          >
+            Participants ({participants.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'details'}
+            className={`vm-tab ${activeTab === 'details' ? 'vm-tab--active' : ''}`}
+            onClick={() => onChangeTab('details')}
+          >
+            Details &amp; Call
+          </button>
+        </div>
+        <button
+          type="button"
+          className="vm-btn vm-btn--ghost vm-btn--icon"
+          onClick={onClose}
+          aria-label="Close sidebar"
+        >
+          <Close fontSize="small" />
+        </button>
+      </div>
+
+      <div className="vm-drawer-body">
         {children}
-      </Paper>
-    </Container>
+
+        {activeTab === 'participants' ? (
+          <>
+            {roomId && (
+              <div className="vm-stack">
+                <div className="vm-section-title">Invite others</div>
+                <div className="vm-id-box">
+                  <span className="vm-id-value">{roomId}</span>
+                  <button type="button" className="vm-btn vm-btn--secondary" style={{ minHeight: 32, padding: '4px 10px', fontSize: 12 }} onClick={copyInviteLink}>
+                    <LinkIcon style={{ fontSize: 15 }} />
+                    <span>Copy link</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="vm-participant-list">
+              {participants.map((p) => (
+                <div key={p.id} className="vm-participant-row">
+                  <div className="vm-participant-info">
+                    <span className="vm-participant-title">{p.name}</span>
+                    <span className="vm-participant-sub">{p.status}</span>
+                  </div>
+                  <div className="vm-participant-icons">
+                    {p.onReconnect && (p.rawState === 'failed' || p.rawState === 'reconnecting') && (
+                      <button
+                        type="button"
+                        className="vm-btn vm-btn--ghost vm-btn--icon"
+                        style={{ width: 32, minHeight: 32 }}
+                        onClick={p.onReconnect}
+                        title="Reconnect peer"
+                        aria-label={`Reconnect ${p.name}`}
+                      >
+                        <Refresh style={{ fontSize: 16 }} />
+                      </button>
+                    )}
+                    {p.isSharingScreen && <ScreenShare style={{ fontSize: 17, color: 'var(--accent)' }} titleAccess="Sharing screen" />}
+                    {p.audioEnabled
+                      ? <Mic style={{ fontSize: 17 }} titleAccess="Microphone on" />
+                      : <MicOff style={{ fontSize: 17, color: 'var(--danger-text)' }} titleAccess="Microphone off" />}
+                    {p.videoEnabled
+                      ? <Videocam style={{ fontSize: 17 }} titleAccess="Camera on" />
+                      : <VideocamOff style={{ fontSize: 17 }} titleAccess="Camera off" />}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="vm-stack">
+              <div>
+                <label htmlFor="drawer-display-name" className="vm-label">Your display name</label>
+                <input
+                  id="drawer-display-name"
+                  className="vm-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Enter your name"
+                  maxLength={60}
+                />
+              </div>
+
+              {audioDevices.length > 0 && (
+                <div>
+                  <label htmlFor="drawer-mic-select" className="vm-label">Microphone</label>
+                  <select
+                    id="drawer-mic-select"
+                    className="vm-select"
+                    value={selectedAudioId}
+                    onChange={(e) => switchAudioDevice(e.target.value)}
+                  >
+                    {audioDevices.map((device, idx) => (
+                      <option key={device.deviceId || idx} value={device.deviceId}>
+                        {device.label || `Microphone ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {videoDevices.length > 0 && (
+                <div>
+                  <label htmlFor="drawer-cam-select" className="vm-label">Camera</label>
+                  <select
+                    id="drawer-cam-select"
+                    className="vm-select"
+                    value={selectedVideoId}
+                    onChange={(e) => switchVideoDevice(e.target.value)}
+                  >
+                    {videoDevices.map((device, idx) => (
+                      <option key={device.deviceId || idx} value={device.deviceId}>
+                        {device.label || `Camera ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
+              <div className="vm-section-title">Personal Call ID</div>
+              <p className="vm-section-desc">Share this ID for direct one-to-one calls.</p>
+              <div className="vm-id-box">
+                <span className="vm-id-value">{me || 'Connecting…'}</span>
+                <button
+                  type="button"
+                  className="vm-btn vm-btn--secondary"
+                  style={{ minHeight: 32, padding: '4px 10px', fontSize: 12 }}
+                  disabled={!me}
+                  onClick={copyCallId}
+                >
+                  <Assignment style={{ fontSize: 15 }} />
+                  <span>Copy</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="vm-panel-section" style={{ marginTop: 4, paddingTop: 18 }}>
+              <div className="vm-section-title">Direct 1:1 call</div>
+              <p className="vm-section-desc">Call another participant directly by ID.</p>
+              <form
+                className="vm-stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (idToCall.trim()) callUser(idToCall);
+                }}
+              >
+                <input
+                  className="vm-input vm-mono"
+                  value={idToCall}
+                  onChange={(e) => setIdToCall(e.target.value)}
+                  placeholder="Paste participant call ID"
+                  aria-label="Participant call ID"
+                />
+                {callAccepted && !callEnded ? (
+                  <button type="button" className="vm-btn vm-btn--danger vm-btn--full" onClick={leaveCall}>
+                    <PhoneDisabled fontSize="small" />
+                    <span>End direct call</span>
+                  </button>
+                ) : (
+                  <button type="submit" className="vm-btn vm-btn--primary vm-btn--full" disabled={!idToCall.trim()}>
+                    <Phone fontSize="small" />
+                    <span>Call participant</span>
+                  </button>
+                )}
+              </form>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
   );
 };
+
 export default Sidebar;

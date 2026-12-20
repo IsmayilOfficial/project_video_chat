@@ -21,6 +21,8 @@ import {
   MusicNote,
   VolumeUp,
   VolumeOff,
+  MoreHoriz,
+  Poll as PollIcon,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
@@ -55,6 +57,8 @@ const MeetingControls = ({
     roomId,
     mainRoomId,
     breakoutState,
+    roomSecurity,
+    polls,
     copyInviteLink,
     turnEnabled,
     unreadChatCount,
@@ -78,14 +82,19 @@ const MeetingControls = ({
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [audioPrefsOpen, setAudioPrefsOpen] = useState(false);
-  const [soundboardOpen, setSoundboardOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreView, setMoreView] = useState('menu');
   const [nowMs, setNowMs] = useState(Date.now());
   const popoverWrapRef = useRef(null);
   const reactionsWrapRef = useRef(null);
   const audioPrefsWrapRef = useRef(null);
-  const soundboardWrapRef = useRef(null);
+  const moreWrapRef = useRef(null);
 
   const hasActiveEffect = backgroundBlur !== 'off' || videoFilter !== 'none';
+  const waitingCount = isRoomHost ? (roomSecurity?.waitingList?.length || 0) : 0;
+  const openPollsCount = (polls || []).filter((poll) => !poll.closed).length;
+  const peopleAttentionCount = waitingCount > 0 ? waitingCount : handQueue.length;
+  const moreHasActiveTab = drawerTab === 'engage' || drawerTab === 'breakout' || drawerTab === 'details' || breakoutState?.active;
 
   useEffect(() => {
     if (!isRecording) return undefined;
@@ -95,13 +104,14 @@ const MeetingControls = ({
   }, [isRecording]);
 
   useEffect(() => {
-    if (!effectsOpen && !reactionsOpen && !audioPrefsOpen && !soundboardOpen) return undefined;
+    if (!effectsOpen && !reactionsOpen && !audioPrefsOpen && !moreOpen) return undefined;
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         setEffectsOpen(false);
         setReactionsOpen(false);
         setAudioPrefsOpen(false);
-        setSoundboardOpen(false);
+        setMoreOpen(false);
+        setMoreView('menu');
       }
     };
     const handlePointerDown = (event) => {
@@ -114,8 +124,9 @@ const MeetingControls = ({
       if (audioPrefsOpen && audioPrefsWrapRef.current && !audioPrefsWrapRef.current.contains(event.target)) {
         setAudioPrefsOpen(false);
       }
-      if (soundboardOpen && soundboardWrapRef.current && !soundboardWrapRef.current.contains(event.target)) {
-        setSoundboardOpen(false);
+      if (moreOpen && moreWrapRef.current && !moreWrapRef.current.contains(event.target)) {
+        setMoreOpen(false);
+        setMoreView('menu');
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -124,7 +135,15 @@ const MeetingControls = ({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [effectsOpen, reactionsOpen, audioPrefsOpen, soundboardOpen]);
+  }, [effectsOpen, reactionsOpen, audioPrefsOpen, moreOpen]);
+
+  const closeAllPopovers = () => {
+    setEffectsOpen(false);
+    setReactionsOpen(false);
+    setAudioPrefsOpen(false);
+    setMoreOpen(false);
+    setMoreView('menu');
+  };
 
   return (
     <footer className="vm-controls-bar" aria-label="Meeting controls">
@@ -168,7 +187,7 @@ const MeetingControls = ({
             onClick={() => {
               setEffectsOpen(false);
               setReactionsOpen(false);
-              setSoundboardOpen(false);
+              setMoreOpen(false);
               setAudioPrefsOpen((prev) => !prev);
             }}
             aria-expanded={audioPrefsOpen}
@@ -214,7 +233,7 @@ const MeetingControls = ({
             onClick={() => {
               setAudioPrefsOpen(false);
               setReactionsOpen(false);
-              setSoundboardOpen(false);
+              setMoreOpen(false);
               setEffectsOpen((prev) => !prev);
             }}
             aria-expanded={effectsOpen}
@@ -250,7 +269,7 @@ const MeetingControls = ({
             onClick={() => {
               setAudioPrefsOpen(false);
               setEffectsOpen(false);
-              setSoundboardOpen(false);
+              setMoreOpen(false);
               setReactionsOpen((prev) => !prev);
             }}
             aria-expanded={reactionsOpen}
@@ -258,75 +277,6 @@ const MeetingControls = ({
           >
             <EmojiEmotions fontSize="small" />
             <span className="vm-ctrl-label">React</span>
-          </button>
-        </div>
-
-        <div className="vm-effects-popover-wrap" ref={soundboardWrapRef}>
-          {soundboardOpen && (
-            <div className="vm-soundboard-popover" role="dialog" aria-label="Meeting soundboard">
-              <div className="vm-effects-popover-head">
-                <span className="vm-section-title" style={{ margin: 0 }}>Soundboard</span>
-                <div className="vm-row" style={{ gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`vm-btn ${soundboardMuted ? 'vm-btn--danger' : 'vm-btn--secondary'}`}
-                    style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
-                    onClick={toggleSoundboardMuted}
-                    aria-pressed={soundboardMuted}
-                    aria-label={soundboardMuted ? 'Unmute soundboard audio' : 'Mute soundboard audio'}
-                  >
-                    {soundboardMuted ? <VolumeOff style={{ fontSize: 15 }} /> : <VolumeUp style={{ fontSize: 15 }} />}
-                    <span>{soundboardMuted ? 'Muted' : 'Audio on'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="vm-btn vm-btn--ghost vm-btn--icon"
-                    style={{ width: 32, minHeight: 32 }}
-                    onClick={() => setSoundboardOpen(false)}
-                    aria-label="Close soundboard"
-                  >
-                    <Close style={{ fontSize: 16 }} />
-                  </button>
-                </div>
-              </div>
-
-              <div className="vm-soundboard-grid">
-                {SOUNDBOARD_EFFECTS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="vm-soundboard-btn"
-                    onClick={() => sendSoundEffect(item.id)}
-                    aria-label={`Play ${item.label} sound effect`}
-                    title={item.description}
-                  >
-                    <span className="vm-soundboard-emoji" aria-hidden="true">{item.emoji}</span>
-                    <span className="vm-soundboard-label">{item.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="vm-soundboard-foot">
-                {lastSoundEvent
-                  ? `Last played: ${lastSoundEvent.label} by ${lastSoundEvent.senderName || 'Guest'}`
-                  : 'Plays audio effects for everyone in this room'}
-              </div>
-            </div>
-          )}
-          <button
-            type="button"
-            className={`vm-ctrl-btn ${soundboardOpen ? 'vm-ctrl-btn--active' : ''}`}
-            onClick={() => {
-              setAudioPrefsOpen(false);
-              setEffectsOpen(false);
-              setReactionsOpen(false);
-              setSoundboardOpen((prev) => !prev);
-            }}
-            aria-expanded={soundboardOpen}
-            aria-label="Open meeting soundboard"
-          >
-            <MusicNote fontSize="small" />
-            <span className="vm-ctrl-label">Sounds</span>
           </button>
         </div>
 
@@ -354,35 +304,11 @@ const MeetingControls = ({
 
         <button
           type="button"
-          className={`vm-ctrl-btn ${isRecording ? 'vm-ctrl-btn--recording' : ''}`}
-          onClick={isRecording ? stopRecording : startRecording}
-          disabled={!recordingSupported}
-          aria-pressed={isRecording}
-          aria-label={isRecording ? 'Stop meeting recording' : 'Start meeting recording'}
-          title={recordingSupported ? (isRecording ? 'Stop and save recording' : 'Record meeting locally') : 'Recording unavailable in this browser'}
-        >
-          {isRecording ? <Stop fontSize="small" /> : <FiberManualRecord fontSize="small" style={{ color: 'var(--danger-text)' }} />}
-          <span className="vm-ctrl-label vm-tabular">
-            {isRecording ? `Stop (${formatRecordingDuration(nowMs - recordingStartedAt)})` : 'Record'}
-          </span>
-        </button>
-
-        {roomId && (
-          <button
-            type="button"
-            className="vm-ctrl-btn"
-            onClick={copyInviteLink}
-            aria-label="Copy room invite link"
-          >
-            <LinkIcon fontSize="small" />
-            <span className="vm-ctrl-label">Copy invite</span>
-          </button>
-        )}
-
-        <button
-          type="button"
           className={`vm-ctrl-btn ${drawerTab === 'chat' ? 'vm-ctrl-btn--active' : ''}`}
-          onClick={() => onToggleDrawerTab('chat')}
+          onClick={() => {
+            closeAllPopovers();
+            onToggleDrawerTab('chat');
+          }}
           aria-pressed={drawerTab === 'chat'}
           aria-label={unreadChatCount > 0 ? `Toggle meeting chat, ${unreadChatCount} unread` : 'Toggle meeting chat'}
         >
@@ -394,44 +320,226 @@ const MeetingControls = ({
 
         <button
           type="button"
-          className={`vm-ctrl-btn ${drawerTab === 'participants' ? 'vm-ctrl-btn--active' : (handQueue.length > 0 && (isRoomHost || unreadHandCount > 0) ? 'vm-ctrl-btn--hand-alert' : '')}`}
-          onClick={() => onToggleDrawerTab('participants')}
+          className={`vm-ctrl-btn ${drawerTab === 'participants' ? 'vm-ctrl-btn--active' : ((waitingCount > 0 || (handQueue.length > 0 && (isRoomHost || unreadHandCount > 0))) ? 'vm-ctrl-btn--hand-alert' : '')}`}
+          onClick={() => {
+            closeAllPopovers();
+            onToggleDrawerTab('participants');
+          }}
           aria-pressed={drawerTab === 'participants'}
-          aria-label={handQueue.length > 0 ? `Toggle participants panel, ${handQueue.length} raised ${handQueue.length === 1 ? 'hand' : 'hands'}` : 'Toggle participants panel'}
+          aria-label={
+            waitingCount > 0
+              ? `Toggle participants panel, ${waitingCount} waiting`
+              : (handQueue.length > 0 ? `Toggle participants panel, ${handQueue.length} raised ${handQueue.length === 1 ? 'hand' : 'hands'}` : 'Toggle participants panel')
+          }
         >
           <People fontSize="small" />
           <span className="vm-ctrl-label vm-tabular">People ({participantCount})</span>
-          {handQueue.length > 0 && (
+          {peopleAttentionCount > 0 && (
             <span className="vm-ctrl-hand-count vm-tabular" aria-hidden="true">
-              <HandRaiseIcon size={12} />
-              <span>{handQueue.length}</span>
+              {waitingCount > 0 ? (
+                <span>+{waitingCount}</span>
+              ) : (
+                <>
+                  <HandRaiseIcon size={12} />
+                  <span>{handQueue.length}</span>
+                </>
+              )}
             </span>
           )}
         </button>
 
-        {(mainRoomId || roomId) && (
+        <div className="vm-effects-popover-wrap" ref={moreWrapRef}>
+          {moreOpen && (
+            <div
+              className={moreView === 'soundboard' ? 'vm-soundboard-popover' : 'vm-more-popover'}
+              role="dialog"
+              aria-label={moreView === 'soundboard' ? 'Meeting soundboard' : 'More meeting tools'}
+            >
+              {moreView === 'soundboard' ? (
+                <>
+                  <div className="vm-effects-popover-head">
+                    <div className="vm-row" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className="vm-btn vm-btn--secondary"
+                        style={{ minHeight: 28, padding: '2px 8px', fontSize: 12 }}
+                        onClick={() => setMoreView('menu')}
+                      >
+                        Back
+                      </button>
+                      <span className="vm-section-title" style={{ margin: 0 }}>Soundboard</span>
+                    </div>
+                    <div className="vm-row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`vm-btn ${soundboardMuted ? 'vm-btn--danger' : 'vm-btn--secondary'}`}
+                        style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                        onClick={toggleSoundboardMuted}
+                        aria-pressed={soundboardMuted}
+                        aria-label={soundboardMuted ? 'Unmute soundboard audio' : 'Mute soundboard audio'}
+                      >
+                        {soundboardMuted ? <VolumeOff style={{ fontSize: 15 }} /> : <VolumeUp style={{ fontSize: 15 }} />}
+                        <span>{soundboardMuted ? 'Muted' : 'Audio on'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="vm-btn vm-btn--ghost vm-btn--icon"
+                        style={{ width: 32, minHeight: 32 }}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setMoreView('menu');
+                        }}
+                        aria-label="Close soundboard"
+                      >
+                        <Close style={{ fontSize: 16 }} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="vm-soundboard-grid">
+                    {SOUNDBOARD_EFFECTS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="vm-soundboard-btn"
+                        onClick={() => sendSoundEffect(item.id)}
+                        aria-label={`Play ${item.label} sound effect`}
+                        title={item.description}
+                      >
+                        <span className="vm-soundboard-emoji" aria-hidden="true">{item.emoji}</span>
+                        <span className="vm-soundboard-label">{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="vm-soundboard-foot">
+                    {lastSoundEvent
+                      ? `Last played: ${lastSoundEvent.label} by ${lastSoundEvent.senderName || 'Guest'}`
+                      : 'Plays audio effects for everyone in this room'}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="vm-effects-popover-head">
+                    <span className="vm-section-title" style={{ margin: 0 }}>Meeting tools</span>
+                    <button
+                      type="button"
+                      className="vm-btn vm-btn--ghost vm-btn--icon"
+                      style={{ width: 30, minHeight: 30 }}
+                      onClick={() => setMoreOpen(false)}
+                      aria-label="Close meeting tools menu"
+                    >
+                      <Close style={{ fontSize: 16 }} />
+                    </button>
+                  </div>
+                  <div className="vm-more-list">
+                    {(mainRoomId || roomId) && (
+                      <button
+                        type="button"
+                        className={`vm-more-item ${drawerTab === 'engage' ? 'vm-more-item--active' : ''}`}
+                        onClick={() => {
+                          onToggleDrawerTab('engage');
+                          setMoreOpen(false);
+                        }}
+                      >
+                        <PollIcon fontSize="small" />
+                        <span>Polls & Notes</span>
+                        {openPollsCount > 0 && <span className="vm-more-count vm-tabular">{openPollsCount}</span>}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="vm-more-item"
+                      onClick={() => setMoreView('soundboard')}
+                    >
+                      <MusicNote fontSize="small" />
+                      <span>Soundboard</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`vm-more-item ${isRecording ? 'vm-more-item--danger' : ''}`}
+                      disabled={!recordingSupported}
+                      onClick={() => {
+                        if (isRecording) {
+                          stopRecording();
+                        } else {
+                          startRecording();
+                        }
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {isRecording ? <Stop fontSize="small" /> : <FiberManualRecord fontSize="small" style={{ color: 'var(--danger-text)' }} />}
+                      <span className="vm-tabular">
+                        {isRecording ? `Stop recording (${formatRecordingDuration(nowMs - recordingStartedAt)})` : 'Record meeting'}
+                      </span>
+                    </button>
+
+                    {(mainRoomId || roomId) && (
+                      <button
+                        type="button"
+                        className={`vm-more-item ${drawerTab === 'breakout' || breakoutState?.active ? 'vm-more-item--active' : ''}`}
+                        onClick={() => {
+                          onToggleDrawerTab('breakout');
+                          setMoreOpen(false);
+                        }}
+                      >
+                        <CallSplit fontSize="small" />
+                        <span>Breakout rooms</span>
+                        {breakoutState?.active && <span className="vm-more-count vm-tabular">{breakoutState.rooms.length}</span>}
+                      </button>
+                    )}
+
+                    {roomId && (
+                      <button
+                        type="button"
+                        className="vm-more-item"
+                        onClick={() => {
+                          copyInviteLink();
+                          setMoreOpen(false);
+                        }}
+                      >
+                        <LinkIcon fontSize="small" />
+                        <span>Copy invite link</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className={`vm-more-item ${drawerTab === 'details' ? 'vm-more-item--active' : ''}`}
+                      onClick={() => {
+                        onToggleDrawerTab('details');
+                        setMoreOpen(false);
+                      }}
+                    >
+                      <Settings fontSize="small" />
+                      <span>Devices & call info</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <button
             type="button"
-            className={`vm-ctrl-btn ${drawerTab === 'breakout' || breakoutState?.active ? 'vm-ctrl-btn--active' : ''}`}
-            onClick={() => onToggleDrawerTab('breakout')}
-            aria-pressed={drawerTab === 'breakout'}
-            aria-label="Toggle breakout rooms"
+            className={`vm-ctrl-btn ${isRecording ? 'vm-ctrl-btn--recording' : (moreOpen || moreHasActiveTab ? 'vm-ctrl-btn--active' : '')}`}
+            onClick={() => {
+              setAudioPrefsOpen(false);
+              setEffectsOpen(false);
+              setReactionsOpen(false);
+              setMoreView('menu');
+              setMoreOpen((prev) => !prev);
+            }}
+            aria-expanded={moreOpen}
+            aria-label="More meeting tools"
           >
-            <CallSplit fontSize="small" />
-            <span className="vm-ctrl-label">Breakout</span>
+            <MoreHoriz fontSize="small" />
+            <span className="vm-ctrl-label vm-tabular">
+              {isRecording ? `Rec (${formatRecordingDuration(nowMs - recordingStartedAt)})` : 'More'}
+            </span>
           </button>
-        )}
-
-        <button
-          type="button"
-          className={`vm-ctrl-btn ${drawerTab === 'details' ? 'vm-ctrl-btn--active' : ''}`}
-          onClick={() => onToggleDrawerTab('details')}
-          aria-pressed={drawerTab === 'details'}
-          aria-label="Toggle meeting details and devices"
-        >
-          <Settings fontSize="small" />
-          <span className="vm-ctrl-label">Devices</span>
-        </button>
+        </div>
       </div>
 
       <button

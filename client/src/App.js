@@ -6,6 +6,7 @@ import VideoPlayer from './components/VideoPlayer';
 import Sidebar from './components/Sidebar';
 import MeetingControls from './components/MeetingControls';
 import Notifications from './components/Notifications';
+import WaitingRoomView from './components/WaitingRoomView';
 
 const getInitialTheme = () => {
   try {
@@ -37,6 +38,7 @@ const App = () => {
     mainRoomId,
     activeBreakoutRoom,
     joinedRoom,
+    waitingRoomState,
     roomParticipants,
     leaveRoom,
     call,
@@ -80,12 +82,17 @@ const App = () => {
     setParticipantsOpen(drawerTab === 'participants');
   }, [drawerTab, setChatOpen, setParticipantsOpen]);
 
+  const inWaitingRoom = Boolean(waitingRoomState && !joinedRoom);
+
   const inMeeting = Boolean(
-    roomId
-    || joinedRoom
-    || (callAccepted && !callEnded)
-    || directPeerState === 'calling'
-    || directPeerState === 'connecting',
+    !inWaitingRoom
+    && (
+      roomId
+      || joinedRoom
+      || (callAccepted && !callEnded)
+      || directPeerState === 'calling'
+      || directPeerState === 'connecting'
+    ),
   );
 
   const participantCount = 1
@@ -129,7 +136,13 @@ const App = () => {
         </a>
 
         <div className="vm-header-meta">
-          {inMeeting ? (
+          {inWaitingRoom ? (
+            <>
+              <span className="vm-header-meta-text vm-mono">{waitingRoomState.roomId}</span>
+              <span aria-hidden="true">·</span>
+              <span>Waiting for host approval</span>
+            </>
+          ) : inMeeting ? (
             <>
               <span className="vm-header-meta-text vm-mono">
                 {(mainRoomId || roomId) ? (mainRoomId || roomId) : (call.name ? `Call · ${call.name}` : 'Direct call')}
@@ -196,7 +209,9 @@ const App = () => {
         </div>
       )}
 
-      {inMeeting ? (
+      {inWaitingRoom ? (
+        <WaitingRoomView />
+      ) : inMeeting ? (
         <>
           <div className="vm-meeting-body">
             <VideoPlayer />

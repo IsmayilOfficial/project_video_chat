@@ -15,11 +15,17 @@ import {
   FiberManualRecord,
   Stop,
   SaveAlt,
+  Lock,
+  LockOpen,
+  Security,
+  Check,
+  Block,
 } from '@material-ui/icons';
 import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
 import AudioProcessingControls from './AudioProcessingControls';
 import BreakoutRoomsPanel from './BreakoutRoomsPanel';
+import EngagePanel from './EngagePanel';
 import HandRaiseIcon from './HandRaiseIcon';
 import { formatRecordingDuration, formatFileSize } from '../utils/meetingRecorder';
 
@@ -81,6 +87,15 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
     lowerParticipantHand,
     lowerAllHands,
     markHandsRead,
+    roomSecurity,
+    polls,
+    updateRoomSecurity,
+    admitWaitingParticipant,
+    admitAllWaiting,
+    denyWaitingParticipant,
+    muteParticipant,
+    muteAllParticipants,
+    removeParticipant,
   } = useContext(SocketContext);
 
   const [idToCall, setIdToCall] = useState('');
@@ -136,6 +151,10 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
     })),
   ];
 
+  const waitingList = roomSecurity?.waitingList || [];
+  const openPollsCount = (polls || []).filter((poll) => !poll.closed).length;
+  const hostId = roomSecurity?.hostId || breakoutState?.hostId || null;
+
   return (
     <aside className="vm-drawer" aria-label="Meeting sidebar">
       <div className="vm-drawer-header">
@@ -167,8 +186,27 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
                   <span>{handQueue.length}</span>
                 </span>
               )}
+              {isRoomHost && waitingList.length > 0 && (
+                <span
+                  className="vm-tab-wait-count"
+                  title={`${waitingList.length} waiting to join`}
+                >
+                  +{waitingList.length}
+                </span>
+              )}
             </span>
           </button>
+          {(mainRoomId || roomId) && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'engage'}
+              className={`vm-tab ${activeTab === 'engage' ? 'vm-tab--active' : ''}`}
+              onClick={() => onChangeTab('engage')}
+            >
+              {openPollsCount > 0 ? `Polls (${openPollsCount})` : 'Polls & Notes'}
+            </button>
+          )}
           {(mainRoomId || roomId) && (
             <button
               type="button"
@@ -253,6 +291,88 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
           </div>
         ) : activeTab === 'participants' ? (
           <>
+            {isRoomHost && (mainRoomId || roomId) && (
+              <section className="vm-security-card" aria-label="Host room security">
+                <div className="vm-hand-queue-head">
+                  <div className="vm-row" style={{ gap: 8 }}>
+                    <Security style={{ fontSize: 16, color: 'var(--accent)' }} />
+                    <span className="vm-section-title" style={{ margin: 0, fontSize: 14 }}>Room security</span>
+                  </div>
+                </div>
+                <div className="vm-security-toggles">
+                  <button
+                    type="button"
+                    className={`vm-btn ${roomSecurity?.waitingRoomEnabled ? 'vm-btn--primary' : 'vm-btn--secondary'}`}
+                    style={{ flex: 1, minHeight: 34, padding: '4px 10px', fontSize: 12 }}
+                    aria-pressed={Boolean(roomSecurity?.waitingRoomEnabled)}
+                    onClick={() => updateRoomSecurity({ waitingRoomEnabled: !roomSecurity?.waitingRoomEnabled })}
+                  >
+                    <Security style={{ fontSize: 15 }} />
+                    <span>{roomSecurity?.waitingRoomEnabled ? 'Waiting room on' : 'Waiting room off'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`vm-btn ${roomSecurity?.locked ? 'vm-btn--danger' : 'vm-btn--secondary'}`}
+                    style={{ flex: 1, minHeight: 34, padding: '4px 10px', fontSize: 12 }}
+                    aria-pressed={Boolean(roomSecurity?.locked)}
+                    onClick={() => updateRoomSecurity({ locked: !roomSecurity?.locked })}
+                  >
+                    {roomSecurity?.locked ? <Lock style={{ fontSize: 15 }} /> : <LockOpen style={{ fontSize: 15 }} />}
+                    <span>{roomSecurity?.locked ? 'Room locked' : 'Lock room'}</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {isRoomHost && waitingList.length > 0 && (
+              <section className="vm-waiting-panel" aria-label="Waiting room approvals">
+                <div className="vm-hand-queue-head">
+                  <span className="vm-section-title vm-tabular" style={{ margin: 0, fontSize: 14 }}>
+                    Waiting room ({waitingList.length})
+                  </span>
+                  <button
+                    type="button"
+                    className="vm-btn vm-btn--primary"
+                    style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                    onClick={admitAllWaiting}
+                  >
+                    Admit all
+                  </button>
+                </div>
+                <div className="vm-hand-queue-list" role="list">
+                  {waitingList.map((entry) => (
+                    <div key={entry.id} className="vm-hand-queue-row" role="listitem">
+                      <div className="vm-participant-info" style={{ flex: 1 }}>
+                        <span className="vm-participant-title">{entry.name || 'Guest'}</span>
+                        <span className="vm-participant-sub">Waiting to join</span>
+                      </div>
+                      <div className="vm-row" style={{ gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="vm-btn vm-btn--primary"
+                          style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => admitWaitingParticipant(entry.id)}
+                          aria-label={`Admit ${entry.name || 'guest'}`}
+                        >
+                          <Check style={{ fontSize: 14 }} />
+                          <span>Admit</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="vm-btn vm-btn--secondary"
+                          style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => denyWaitingParticipant(entry.id)}
+                          aria-label={`Deny ${entry.name || 'guest'}`}
+                        >
+                          <span>Deny</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {(handQueue.length > 0 || isRoomHost) && (
               <section className="vm-hand-queue-panel" aria-label="Raised hands notification queue">
                 <div className="vm-hand-queue-head">
@@ -327,21 +447,46 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
               </div>
             )}
 
-            <div className="vm-participant-list">
-              {participants.map((p) => {
-                const handIndex = p.id === 'local'
-                  ? handQueue.findIndex((entry) => entry.id === me)
-                  : (p.id === 'direct-remote'
-                    ? handQueue.findIndex((entry) => entry.id !== me)
-                    : handQueue.findIndex((entry) => entry.id === p.id));
-                const handPosition = handIndex !== -1 ? handIndex + 1 : null;
+            <div className="vm-stack" style={{ gap: 8 }}>
+              <div className="vm-row" style={{ justifyContent: 'space-between' }}>
+                <span className="vm-section-title vm-tabular" style={{ margin: 0, fontSize: 14 }}>
+                  In this room ({participants.length})
+                </span>
+                {isRoomHost && roomParticipants.length > 0 && (
+                  <button
+                    type="button"
+                    className="vm-btn vm-btn--secondary"
+                    style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                    onClick={muteAllParticipants}
+                  >
+                    <MicOff style={{ fontSize: 14 }} />
+                    <span>Mute all</span>
+                  </button>
+                )}
+              </div>
 
-                return (
-                <div key={p.id} className="vm-participant-row">
-                  <div className="vm-participant-info">
-                    <span className="vm-participant-title">{p.name}</span>
-                    <span className="vm-participant-sub">{p.status}</span>
-                  </div>
+              <div className="vm-participant-list">
+                {participants.map((p) => {
+                  const handIndex = p.id === 'local'
+                    ? handQueue.findIndex((entry) => entry.id === me)
+                    : (p.id === 'direct-remote'
+                      ? handQueue.findIndex((entry) => entry.id !== me)
+                      : handQueue.findIndex((entry) => entry.id === p.id));
+                  const handPosition = handIndex !== -1 ? handIndex + 1 : null;
+                  const isRemoteRoomPeer = Boolean(roomId && p.id !== 'local' && p.id !== 'direct-remote');
+                  const isPeerHost = Boolean(
+                    (p.id === 'local' && isRoomHost)
+                    || (hostId && p.id === hostId),
+                  );
+
+                  return (
+                    <div key={p.id} className="vm-participant-row">
+                      <div className="vm-participant-info">
+                        <span className="vm-participant-title">
+                          {p.name}{isPeerHost ? ' · Host' : ''}
+                        </span>
+                        <span className="vm-participant-sub">{p.status}</span>
+                      </div>
                   <div className="vm-participant-icons">
                     {handPosition && (
                       <span
@@ -372,12 +517,41 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
                     {p.videoEnabled
                       ? <Videocam style={{ fontSize: 17 }} titleAccess="Camera on" />
                       : <VideocamOff style={{ fontSize: 17 }} titleAccess="Camera off" />}
+                    {isRoomHost && isRemoteRoomPeer && (
+                      <>
+                        {p.audioEnabled && (
+                          <button
+                            type="button"
+                            className="vm-btn vm-btn--secondary vm-btn--icon"
+                            style={{ width: 30, minHeight: 30 }}
+                            onClick={() => muteParticipant(p.id)}
+                            title={`Mute ${p.name}`}
+                            aria-label={`Mute ${p.name}`}
+                          >
+                            <MicOff style={{ fontSize: 15 }} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="vm-btn vm-btn--ghost vm-btn--icon"
+                          style={{ width: 30, minHeight: 30, color: 'var(--danger-text)' }}
+                          onClick={() => removeParticipant(p.id)}
+                          title={`Remove ${p.name}`}
+                          aria-label={`Remove ${p.name}`}
+                        >
+                          <Block style={{ fontSize: 15 }} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </>
+        ) : activeTab === 'engage' ? (
+          <EngagePanel />
         ) : activeTab === 'breakout' ? (
           <BreakoutRoomsPanel />
         ) : (

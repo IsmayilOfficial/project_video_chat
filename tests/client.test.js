@@ -144,3 +144,47 @@ test('soundboard exports effects catalog and handles unavailable AudioContext sa
   assert.equal(playSoundEffect('applause'), false);
   assert.equal(playSoundEffect('unknown'), false);
 });
+
+test('activeSpeaker computes RMS volume levels and switches speakers with hysteresis', async () => {
+  const {
+    SPEAKING_THRESHOLD,
+    SPEAKER_HOLD_MS,
+    computeRmsLevel,
+    pickActiveSpeaker,
+  } = await import('../client/src/utils/activeSpeaker.js');
+
+  assert.equal(computeRmsLevel([]), 0);
+  assert.equal(computeRmsLevel([0, 0, 0, 0]), 0);
+  assert.ok(Math.abs(computeRmsLevel([0.5, -0.5, 0.5, -0.5]) - 0.5) < 1e-6);
+
+  // Silence below threshold produces null speaker
+  const quiet = pickActiveSpeaker({ local: 0.005, peer1: 0.01 }, { now: 1000 });
+  assert.equal(quiet.speakerId, null);
+
+  // Loudest above threshold wins
+  const first = pickActiveSpeaker({ local: 0.04, peer1: 0.12 }, { now: 2000 });
+  assert.equal(first.speakerId, 'peer1');
+  assert.equal(first.lastSpokeAt, 2000);
+
+  // Hysteresis holds current speaker briefly even during short pauses
+  const held = pickActiveSpeaker(
+    { local: 0.005, peer1: 0.005 },
+    { previousSpeakerId: 'peer1', lastSpokeAt: 2000, now: 2000 + SPEAKER_HOLD_MS - 100 },
+  );
+  assert.equal(held.speakerId, 'peer1');
+
+  // After hold expires, silence clears speaker
+  const cleared = pickActiveSpeaker(
+    { local: 0.005, peer1: 0.005 },
+    { previousSpeakerId: 'peer1', lastSpokeAt: 2000, now: 2000 + SPEAKER_HOLD_MS + 50 },
+  );
+  assert.equal(cleared.speakerId, null);
+
+  // Current speaker still above 85% threshold keeps floor briefly against slightly louder interruption
+  const keepFloor = pickActiveSpeaker(
+    { local: 0.08, peer1: SPEAKING_THRESHOLD * 0.9 },
+    { previousSpeakerId: 'peer1', lastSpokeAt: 2000, now: 2500 },
+  );
+  assert.equal(keepFloor.speakerId, 'peer1');
+});
+

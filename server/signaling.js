@@ -60,6 +60,40 @@ const sanitizeChatText = (value) => {
     .slice(0, MAX_CHAT_LENGTH);
 };
 
+const MAX_NOTES_LENGTH = 12000;
+const MAX_POLL_QUESTION_LENGTH = 200;
+const MAX_POLL_OPTION_LENGTH = 80;
+
+const sanitizeNotesText = (value) => {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '')
+    .slice(0, MAX_NOTES_LENGTH);
+};
+
+const sanitizePollQuestion = (value) => {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_POLL_QUESTION_LENGTH);
+};
+
+const sanitizePollOptions = (options) => {
+  if (!Array.isArray(options)) return [];
+  const seen = new Set();
+  const cleaned = [];
+  for (const raw of options) {
+    if (typeof raw !== 'string') continue;
+    const text = raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_POLL_OPTION_LENGTH);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(text);
+    if (cleaned.length >= 5) break;
+  }
+  return cleaned;
+};
+
 const isValidSignal = (signal) => {
   if (!signal || typeof signal !== 'object' || Array.isArray(signal)) return false;
   try {
@@ -91,8 +125,101 @@ const attachSignaling = (httpServer, {
   const breakoutSessions = new Map();
   const breakoutRoomsIndex = new Map();
   const roomHandQueues = new Map();
+  const roomSecuritySettings = new Map();
+  const roomWaitingLists = new Map();
+  const roomPolls = new Map();
+  const roomNotes = new Map();
 
   const meetingChannel = (mainRoomId) => `meeting:${mainRoomId}`;
+
+  const getRoomSecurity = (mainRoomId) => {
+    const existing = roomSecuritySettings.get(mainRoomId);
+    return existing
+      ? { waitingRoomEnabled: Boolean(existing.waitingRoomEnabled), locked: Boolean(existing.locked) }
+      : { waitingRoomEnabled: false, locked: false };
+  };
+
+  const getWaitingList = (mainRoomId) => {
+    const waiting = roomWaitingLists.get(mainRoomId);
+    return waiting
+      ? Array.from(waiting.values()).map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        requestedAt: entry.requestedAt,
+      }))
+      : [];
+  };
+
+  const emitRoomSecurityState = (mainRoomId) => {
+    if (!mainRoomId) return;
+    const security = getRoomSecurity(mainRoomId);
+    io.to(meetingChannel(mainRoomId)).emit('room-security-state', {
+      mainRoomId,
+      hostId: roomHosts.get(mainRoomId) || null,
+      waitingRoomEnabled: security.waitingRoomEnabled,
+      locked: security.locked,
+      waitingList: getWaitingList(mainRoomId),
+    });
+  };
+
+  const removeFromWaitingRoom = (targetSocket) => {
+    const waitingRoomId = targetSocket?.data?.waitingRoomId;
+    if (!waitingRoomId) return false;
+    const waitingMap = roomWaitingLists.get(waitingRoomId);
+    let removed = false;
+    if (waitingMap) {
+      removed = waitingMap.delete(targetSocket.id);
+      if (waitingMap.size === 0) {
+        roomWaitingLists.delete(waitingRoomId);
+      }
+    }
+    delete targetSocket.data.waitingRoomId;
+    if (removed) {
+      emitRoomSecurityState(waitingRoomId);
+    }
+    return removed;
+  };
+
+  const serializePolls = (mainRoomId) => {
+    const polls = roomPolls.get(mainRoomId) || [];
+    return polls.map((poll) => ({
+      id: poll.id,
+      question: poll.question,
+      createdBy: poll.createdBy,
+      creatorName: poll.creatorName,
+      closed: Boolean(poll.closed),
+      createdAt: poll.createdAt,
+      options: poll.options.map((opt) => ({
+        id: opt.id,
+        text: opt.text,
+        votes: opt.voterIds.length,
+        voterIds: [...opt.voterIds],
+      })),
+    }));
+  };
+
+  const emitPollsState = (mainRoomId) => {
+    if (!mainRoomId) return;
+    io.to(meetingChannel(mainRoomId)).emit('room-polls-state', {
+      mainRoomId,
+      polls: serializePolls(mainRoomId),
+    });
+  };
+
+  const getNotesPayload = (mainRoomId) => {
+    const existing = roomNotes.get(mainRoomId);
+    return existing
+      ? { ...existing }
+      : { content: '', updatedBy: null, updatedAt: null };
+  };
+
+  const emitNotesState = (mainRoomId) => {
+    if (!mainRoomId) return;
+    io.to(meetingChannel(mainRoomId)).emit('room-notes-state', {
+      mainRoomId,
+      ...getNotesPayload(mainRoomId),
+    });
+  };
 
   const getHandQueue = (roomId) => {
     const queue = roomHandQueues.get(roomId);
@@ -247,6 +374,23 @@ const attachSignaling = (httpServer, {
           cleanupBreakoutMetadata(mainRoomId);
           roomMessages.delete(mainRoomId);
           roomHandQueues.delete(mainRoomId);
+          roomSecuritySettings.delete(mainRoomId);
+          roomPolls.delete(mainRoomId);
+          roomNotes.delete(mainRoomId);
+          const waiting = roomWaitingLists.get(mainRoomId);
+          if (waiting) {
+            waiting.forEach((entry) => {
+              const waitingSocket = io.sockets.sockets.get(entry.id);
+              if (waitingSocket) {
+                delete waitingSocket.data.waitingRoomId;
+                waitingSocket.emit('room-denied', {
+                  roomId: mainRoomId,
+                  message: 'The meeting ended before you were admitted.',
+                });
+              }
+            });
+            roomWaitingLists.delete(mainRoomId);
+          }
         } else {
           if (roomHosts.get(mainRoomId) === socket.id) {
             const nextHost = mMembers.values().next().value;
@@ -256,6 +400,7 @@ const attachSignaling = (httpServer, {
             }
           }
           emitBreakoutState(mainRoomId);
+          emitRoomSecurityState(mainRoomId);
         }
       }
       delete socket.data.mainRoomId;
@@ -329,6 +474,7 @@ const attachSignaling = (httpServer, {
         peerBySocket.delete(peerId);
       }
       peerBySocket.delete(socket.id);
+      removeFromWaitingRoom(socket);
       if (socket.data.roomId) {
         removeFromRoom(socket, socket.data.roomId);
         delete socket.data.roomId;
@@ -482,6 +628,94 @@ const attachSignaling = (httpServer, {
       logger?.info('call.ended', { by: socket.id, peer: targetId });
     });
 
+    const completeRoomJoin = (targetSocket, {
+      roomId,
+      name,
+      audioEnabled = true,
+      videoEnabled = true,
+      isSharingScreen = false,
+      waitingRoomEnabled,
+      locked,
+    }) => {
+      let mMembers = meetingMembers.get(roomId);
+      if (!mMembers) {
+        mMembers = new Map();
+        meetingMembers.set(roomId, mMembers);
+      }
+
+      if (!mMembers.has(targetSocket.id) && mMembers.size >= maxRoomParticipants) {
+        targetSocket.emit('room-error', {
+          code: 'ROOM_FULL',
+          message: `This room has reached the ${maxRoomParticipants}-participant mesh limit.`,
+        });
+        logger?.warn('room.full', { socketId: targetSocket.id, roomId, capacity: maxRoomParticipants });
+        return false;
+      }
+
+      let members = roomMembers.get(roomId);
+      if (!members) {
+        members = new Map();
+        roomMembers.set(roomId, members);
+      }
+
+      const cleanName = sanitizeName(name);
+      const memberRecord = {
+        id: targetSocket.id,
+        name: cleanName,
+        audioEnabled: typeof audioEnabled === 'boolean' ? audioEnabled : true,
+        videoEnabled: typeof videoEnabled === 'boolean' ? videoEnabled : true,
+        isSharingScreen: typeof isSharingScreen === 'boolean' ? isSharingScreen : false,
+        handRaised: false,
+      };
+
+      const isNewRoom = mMembers.size === 0;
+      const existingUsers = Array.from(members.values()).filter((member) => member.id !== targetSocket.id);
+      members.set(targetSocket.id, memberRecord);
+      mMembers.set(targetSocket.id, {
+        id: targetSocket.id,
+        name: cleanName,
+        currentRoomId: roomId,
+      });
+
+      if (!roomHosts.has(roomId) || !mMembers.has(roomHosts.get(roomId))) {
+        roomHosts.set(roomId, targetSocket.id);
+      }
+
+      if (isNewRoom && (typeof waitingRoomEnabled === 'boolean' || typeof locked === 'boolean')) {
+        roomSecuritySettings.set(roomId, {
+          waitingRoomEnabled: Boolean(waitingRoomEnabled),
+          locked: Boolean(locked),
+        });
+      }
+
+      targetSocket.data.roomId = roomId;
+      targetSocket.data.mainRoomId = roomId;
+      targetSocket.data.displayName = cleanName;
+      targetSocket.join(roomId);
+      targetSocket.join(meetingChannel(roomId));
+
+      targetSocket.emit('room-users', existingUsers);
+      targetSocket.emit('room-chat-history', roomMessages.get(roomId) || []);
+      targetSocket.emit('room-hand-queue', {
+        roomId,
+        queue: getHandQueue(roomId),
+        lastAction: null,
+      });
+      targetSocket.emit('room-polls-state', {
+        mainRoomId: roomId,
+        polls: serializePolls(roomId),
+      });
+      targetSocket.emit('room-notes-state', {
+        mainRoomId: roomId,
+        ...getNotesPayload(roomId),
+      });
+      targetSocket.to(roomId).emit('room-user-joined', memberRecord);
+      emitBreakoutState(roomId);
+      emitRoomSecurityState(roomId);
+      logger?.info('room.joined', { socketId: targetSocket.id, roomId, participantCount: mMembers.size });
+      return true;
+    };
+
     socket.on('room-join', (payload = {}) => {
       if (!checkRateLimit(socket)) return;
       const rawRoomId = sanitizeRoomId(payload?.roomId);
@@ -503,69 +737,353 @@ const attachSignaling = (httpServer, {
 
       const roomId = rawRoomId;
 
+      removeFromWaitingRoom(socket);
       if (socket.data.roomId && socket.data.roomId !== roomId) {
         removeFromRoom(socket, socket.data.roomId);
       }
 
-      let mMembers = meetingMembers.get(roomId);
-      if (!mMembers) {
-        mMembers = new Map();
-        meetingMembers.set(roomId, mMembers);
+      const existingMeeting = meetingMembers.get(roomId);
+      const isAlreadyMember = Boolean(existingMeeting && existingMeeting.has(socket.id));
+      const cleanName = sanitizeName(payload?.name);
+
+      if (existingMeeting && existingMeeting.size > 0 && !isAlreadyMember) {
+        const security = getRoomSecurity(roomId);
+        if (security.locked) {
+          socket.emit('room-error', {
+            code: 'ROOM_LOCKED',
+            message: 'This meeting has been locked by the host.',
+          });
+          return;
+        }
+
+        const hostId = roomHosts.get(roomId);
+        if (security.waitingRoomEnabled && hostId !== socket.id) {
+          let waiting = roomWaitingLists.get(roomId);
+          if (!waiting) {
+            waiting = new Map();
+            roomWaitingLists.set(roomId, waiting);
+          }
+          waiting.set(socket.id, {
+            id: socket.id,
+            name: cleanName,
+            requestedAt: new Date().toISOString(),
+            audioEnabled: typeof payload?.audioEnabled === 'boolean' ? payload.audioEnabled : true,
+            videoEnabled: typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : true,
+            isSharingScreen: typeof payload?.isSharingScreen === 'boolean' ? payload.isSharingScreen : false,
+          });
+          socket.data.waitingRoomId = roomId;
+          const hostName = (hostId && existingMeeting.get(hostId)?.name) || 'Host';
+          socket.emit('room-waiting', { roomId, hostName });
+          emitRoomSecurityState(roomId);
+          logger?.info('room.waiting', { socketId: socket.id, roomId });
+          return;
+        }
       }
 
-      if (!mMembers.has(socket.id) && mMembers.size >= maxRoomParticipants) {
+      completeRoomJoin(socket, {
+        roomId,
+        name: cleanName,
+        audioEnabled: payload?.audioEnabled,
+        videoEnabled: payload?.videoEnabled,
+        isSharingScreen: payload?.isSharingScreen,
+        waitingRoomEnabled: payload?.waitingRoomEnabled,
+        locked: payload?.locked,
+      });
+    });
+
+    socket.on('room-security-update', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      if (!mainRoomId || !meetingMembers.has(mainRoomId)) return;
+
+      if (!isSocketMeetingHost(socket)) {
         socket.emit('room-error', {
-          code: 'ROOM_FULL',
-          message: `This room has reached the ${maxRoomParticipants}-participant mesh limit.`,
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can change room security settings.',
         });
-        logger?.warn('room.full', { socketId: socket.id, roomId, capacity: maxRoomParticipants });
         return;
       }
 
-      let members = roomMembers.get(roomId);
-      if (!members) {
-        members = new Map();
-        roomMembers.set(roomId, members);
+      const current = getRoomSecurity(mainRoomId);
+      const next = {
+        waitingRoomEnabled: typeof payload?.waitingRoomEnabled === 'boolean' ? payload.waitingRoomEnabled : current.waitingRoomEnabled,
+        locked: typeof payload?.locked === 'boolean' ? payload.locked : current.locked,
+      };
+      roomSecuritySettings.set(mainRoomId, next);
+      emitRoomSecurityState(mainRoomId);
+      logger?.info('room.security_updated', { mainRoomId, ...next, hostId: socket.id });
+    });
+
+    socket.on('room-waiting-admit', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      if (!mainRoomId || !meetingMembers.has(mainRoomId)) return;
+
+      if (!isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can admit participants.',
+        });
+        return;
       }
 
-      const cleanName = sanitizeName(payload?.name);
-      const memberRecord = {
-        id: socket.id,
-        name: cleanName,
-        audioEnabled: typeof payload?.audioEnabled === 'boolean' ? payload.audioEnabled : true,
-        videoEnabled: typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : true,
-        isSharingScreen: typeof payload?.isSharingScreen === 'boolean' ? payload.isSharingScreen : false,
-        handRaised: false,
+      const waiting = roomWaitingLists.get(mainRoomId);
+      if (!waiting || waiting.size === 0) return;
+
+      const targets = payload?.all || payload?.participantId === 'all'
+        ? Array.from(waiting.values())
+        : (typeof payload?.participantId === 'string' && waiting.has(payload.participantId.trim())
+          ? [waiting.get(payload.participantId.trim())]
+          : []);
+
+      targets.forEach((entry) => {
+        const targetSocket = io.sockets.sockets.get(entry.id);
+        if (!targetSocket) {
+          waiting.delete(entry.id);
+          return;
+        }
+        const mMembers = meetingMembers.get(mainRoomId);
+        if (mMembers && mMembers.size >= maxRoomParticipants) {
+          socket.emit('room-error', {
+            code: 'ROOM_FULL',
+            message: `This room has reached the ${maxRoomParticipants}-participant mesh limit.`,
+          });
+          return;
+        }
+        waiting.delete(entry.id);
+        delete targetSocket.data.waitingRoomId;
+        targetSocket.emit('room-admitted', { roomId: mainRoomId });
+        completeRoomJoin(targetSocket, {
+          roomId: mainRoomId,
+          name: entry.name,
+          audioEnabled: entry.audioEnabled,
+          videoEnabled: entry.videoEnabled,
+          isSharingScreen: entry.isSharingScreen,
+        });
+      });
+
+      if (waiting.size === 0) {
+        roomWaitingLists.delete(mainRoomId);
+      }
+      emitRoomSecurityState(mainRoomId);
+    });
+
+    socket.on('room-waiting-deny', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      if (!mainRoomId || !meetingMembers.has(mainRoomId)) return;
+
+      if (!isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can deny waiting participants.',
+        });
+        return;
+      }
+
+      const participantId = typeof payload?.participantId === 'string' ? payload.participantId.trim() : '';
+      const waiting = roomWaitingLists.get(mainRoomId);
+      if (!participantId || !waiting || !waiting.has(participantId)) return;
+
+      waiting.delete(participantId);
+      if (waiting.size === 0) {
+        roomWaitingLists.delete(mainRoomId);
+      }
+      const targetSocket = io.sockets.sockets.get(participantId);
+      if (targetSocket) {
+        delete targetSocket.data.waitingRoomId;
+        targetSocket.emit('room-denied', {
+          roomId: mainRoomId,
+          message: 'The host declined your request to join this meeting.',
+        });
+      }
+      emitRoomSecurityState(mainRoomId);
+    });
+
+    socket.on('room-mute-participant', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      const currentRoomId = socket.data.roomId;
+      if (!mainRoomId || !currentRoomId || !meetingMembers.has(mainRoomId)) return;
+
+      if (!isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can mute participants.',
+        });
+        return;
+      }
+
+      const actorName = meetingMembers.get(mainRoomId)?.get(socket.id)?.name || 'Host';
+      const members = roomMembers.get(currentRoomId);
+      if (!members) return;
+
+      if (payload?.all || payload?.participantId === 'all') {
+        members.forEach((member, memberId) => {
+          if (memberId === socket.id) return;
+          member.audioEnabled = false;
+          const targetSocket = io.sockets.sockets.get(memberId);
+          if (targetSocket) {
+            targetSocket.emit('host-muted-you', { actorName });
+          }
+          io.to(currentRoomId).emit('room-media-state', {
+            id: memberId,
+            audioEnabled: false,
+            videoEnabled: member.videoEnabled,
+            isSharingScreen: member.isSharingScreen,
+          });
+        });
+        return;
+      }
+
+      const targetId = typeof payload?.participantId === 'string' ? payload.participantId.trim() : '';
+      if (!targetId || targetId === socket.id) return;
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (!targetSocket || targetSocket.data.mainRoomId !== mainRoomId) return;
+
+      const targetRoomId = targetSocket.data.roomId || currentRoomId;
+      const targetMembers = roomMembers.get(targetRoomId);
+      const targetMember = targetMembers && targetMembers.get(targetId);
+
+      targetSocket.emit('host-muted-you', { actorName });
+      if (targetMember) {
+        targetMember.audioEnabled = false;
+        io.to(targetRoomId).emit('room-media-state', {
+          id: targetId,
+          audioEnabled: false,
+          videoEnabled: targetMember.videoEnabled,
+          isSharingScreen: targetMember.isSharingScreen,
+        });
+      }
+    });
+
+    socket.on('room-remove-participant', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      if (!mainRoomId || !meetingMembers.has(mainRoomId)) return;
+
+      if (!isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can remove participants.',
+        });
+        return;
+      }
+
+      const targetId = typeof payload?.participantId === 'string' ? payload.participantId.trim() : '';
+      if (!targetId || targetId === socket.id) return;
+
+      const targetSocket = io.sockets.sockets.get(targetId);
+      const mMembers = meetingMembers.get(mainRoomId);
+      if (!targetSocket || !mMembers || !mMembers.has(targetId)) return;
+
+      const targetRoomId = targetSocket.data.roomId || mainRoomId;
+      removeFromRoom(targetSocket, targetRoomId, { keepMainMeeting: false });
+      delete targetSocket.data.roomId;
+      targetSocket.emit('room-kicked', {
+        roomId: mainRoomId,
+        message: 'You were removed from the meeting by the host.',
+      });
+      logger?.info('room.participant_removed', { mainRoomId, targetId, hostId: socket.id });
+    });
+
+    socket.on('room-poll-create', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      const mMembers = mainRoomId && meetingMembers.get(mainRoomId);
+      const creator = mMembers && mMembers.get(socket.id);
+      if (!creator) return;
+
+      const question = sanitizePollQuestion(payload?.question);
+      const cleanOptions = sanitizePollOptions(payload?.options);
+      if (!question || cleanOptions.length < 2) {
+        socket.emit('room-error', {
+          code: 'INVALID_POLL',
+          message: 'Provide a poll question and at least two distinct options.',
+        });
+        return;
+      }
+
+      const poll = {
+        id: crypto.randomUUID(),
+        question,
+        createdBy: socket.id,
+        creatorName: creator.name,
+        closed: false,
+        createdAt: new Date().toISOString(),
+        options: cleanOptions.map((text, idx) => ({
+          id: `opt-${idx + 1}-${crypto.randomUUID().slice(0, 6)}`,
+          text,
+          voterIds: [],
+        })),
       };
 
-      const existingUsers = Array.from(members.values()).filter((member) => member.id !== socket.id);
-      members.set(socket.id, memberRecord);
-      mMembers.set(socket.id, {
-        id: socket.id,
-        name: cleanName,
-        currentRoomId: roomId,
-      });
+      const polls = roomPolls.get(mainRoomId) || [];
+      polls.unshift(poll);
+      if (polls.length > 20) polls.length = 20;
+      roomPolls.set(mainRoomId, polls);
+      emitPollsState(mainRoomId);
+    });
 
-      if (!roomHosts.has(roomId) || !mMembers.has(roomHosts.get(roomId))) {
-        roomHosts.set(roomId, socket.id);
+    socket.on('room-poll-vote', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      const mMembers = mainRoomId && meetingMembers.get(mainRoomId);
+      if (!mMembers || !mMembers.has(socket.id)) return;
+
+      const pollId = typeof payload?.pollId === 'string' ? payload.pollId.trim() : '';
+      const optionId = typeof payload?.optionId === 'string' ? payload.optionId.trim() : '';
+      const polls = roomPolls.get(mainRoomId);
+      const poll = polls && polls.find((entry) => entry.id === pollId);
+      if (!poll || poll.closed) return;
+
+      const targetOpt = poll.options.find((opt) => opt.id === optionId);
+      if (!targetOpt) return;
+
+      poll.options.forEach((opt) => {
+        opt.voterIds = opt.voterIds.filter((id) => id !== socket.id);
+      });
+      targetOpt.voterIds.push(socket.id);
+      emitPollsState(mainRoomId);
+    });
+
+    socket.on('room-poll-close', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      const mMembers = mainRoomId && meetingMembers.get(mainRoomId);
+      if (!mMembers || !mMembers.has(socket.id)) return;
+
+      const pollId = typeof payload?.pollId === 'string' ? payload.pollId.trim() : '';
+      const polls = roomPolls.get(mainRoomId);
+      const poll = polls && polls.find((entry) => entry.id === pollId);
+      if (!poll) return;
+
+      if (poll.createdBy !== socket.id && !isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the host or poll creator can close this poll.',
+        });
+        return;
       }
 
-      socket.data.roomId = roomId;
-      socket.data.mainRoomId = roomId;
-      socket.data.displayName = cleanName;
-      socket.join(roomId);
-      socket.join(meetingChannel(roomId));
+      poll.closed = true;
+      emitPollsState(mainRoomId);
+    });
 
-      socket.emit('room-users', existingUsers);
-      socket.emit('room-chat-history', roomMessages.get(roomId) || []);
-      socket.emit('room-hand-queue', {
-        roomId,
-        queue: getHandQueue(roomId),
-        lastAction: null,
+    socket.on('room-notes-update', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const mainRoomId = socket.data.mainRoomId;
+      const mMembers = mainRoomId && meetingMembers.get(mainRoomId);
+      const sender = mMembers && mMembers.get(socket.id);
+      if (!sender) return;
+
+      const content = sanitizeNotesText(payload?.content);
+      roomNotes.set(mainRoomId, {
+        content,
+        updatedBy: sender.name,
+        updatedAt: new Date().toISOString(),
       });
-      socket.to(roomId).emit('room-user-joined', memberRecord);
-      emitBreakoutState(roomId);
-      logger?.info('room.joined', { socketId: socket.id, roomId, participantCount: mMembers.size });
+      emitNotesState(mainRoomId);
     });
 
     socket.on('room-update-name', (payload = {}) => {
@@ -1046,6 +1564,9 @@ const attachSignaling = (httpServer, {
 
     socket.on('room-leave', (payload = {}) => {
       const requestedRoom = payload?.roomId ? sanitizeRoomId(payload.roomId) : null;
+      if (socket.data.waitingRoomId && (!requestedRoom || requestedRoom === socket.data.waitingRoomId)) {
+        removeFromWaitingRoom(socket);
+      }
       const matchesCurrent = socket.data.roomId && (!requestedRoom || requestedRoom === socket.data.roomId || requestedRoom === socket.data.mainRoomId);
       if (matchesCurrent) {
         removeFromRoom(socket, socket.data.roomId);
@@ -1078,6 +1599,9 @@ module.exports = {
   isValidSignal,
   sanitizeChatText,
   sanitizeName,
+  sanitizeNotesText,
+  sanitizePollOptions,
+  sanitizePollQuestion,
   sanitizeReaction,
   sanitizeRoomId,
   sanitizeSoundEffect,

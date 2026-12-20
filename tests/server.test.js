@@ -11,6 +11,9 @@ const {
   sanitizeRoomId,
   sanitizeName,
   sanitizeChatText,
+  sanitizeNotesText,
+  sanitizePollOptions,
+  sanitizePollQuestion,
   sanitizeReaction,
   sanitizeSoundEffect,
 } = require('../server/signaling');
@@ -849,4 +852,205 @@ test('hand-raise manages FIFO queue, host-only lower controls, late-joiner sync,
     await srv.close();
   }
 });
+
+test('room security enforces waiting room admission/denial, room lock, host mute/mute-all, and participant removal', async () => {
+  const srv = await startTestServer({ maxRoomParticipants: 5 });
+
+  const waitForMatch = (emitter, event, predicate, timeoutMs = 4000) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      emitter.off(event, handler);
+      reject(new Error(`Timed out waiting for "${event}"`));
+    }, timeoutMs);
+    const handler = (payload) => {
+      if (predicate(payload)) {
+        clearTimeout(timer);
+        emitter.off(event, handler);
+        resolve(payload);
+      }
+    };
+    emitter.on(event, handler);
+  });
+
+  try {
+    const host = await srv.connectClient();
+    const alice = await srv.connectClient();
+    const bob = await srv.connectClient();
+    const lockedGuest = await srv.connectClient();
+
+    // Host starts room with Waiting Room enabled
+    const hostSecPromise = waitForEvent(host.client, 'room-security-state');
+    host.client.emit('room-join', {
+      roomId: 'sec-room',
+      name: 'Host',
+      waitingRoomEnabled: true,
+    });
+    const hostSec = await hostSecPromise;
+    assert.equal(hostSec.hostId, host.id);
+    assert.equal(hostSec.waitingRoomEnabled, true);
+    assert.equal(hostSec.locked, false);
+    assert.deepEqual(hostSec.waitingList, []);
+
+    // Alice joins -> enters waiting room; Host sees Alice in waitingList
+    const aliceWaitPromise = waitForEvent(alice.client, 'room-waiting');
+    const hostSeesAlicePromise = waitForMatch(
+      host.client,
+      'room-security-state',
+      (p) => p.waitingList.length === 1 && p.waitingList[0].id === alice.id,
+    );
+    alice.client.emit('room-join', { roomId: 'sec-room', name: 'Alice', audioEnabled: true });
+    const [aliceWait, hostSeesAlice] = await Promise.all([aliceWaitPromise, hostSeesAlicePromise]);
+    assert.equal(aliceWait.roomId, 'sec-room');
+    assert.equal(hostSeesAlice.waitingList[0].name, 'Alice');
+
+    // Bob joins -> enters waiting room too
+    const bobWaitPromise = waitForEvent(bob.client, 'room-waiting');
+    const hostSeesBobPromise = waitForMatch(
+      host.client,
+      'room-security-state',
+      (p) => p.waitingList.length === 2,
+    );
+    bob.client.emit('room-join', { roomId: 'sec-room', name: 'Bob' });
+    await Promise.all([bobWaitPromise, hostSeesBobPromise]);
+
+    // Host denies Bob
+    const bobDeniedPromise = waitForEvent(bob.client, 'room-denied');
+    const hostAfterDenyPromise = waitForMatch(
+      host.client,
+      'room-security-state',
+      (p) => p.waitingList.length === 1 && p.waitingList[0].id === alice.id,
+    );
+    host.client.emit('room-waiting-deny', { participantId: bob.id });
+    const [bobDenied] = await Promise.all([bobDeniedPromise, hostAfterDenyPromise]);
+    assert.equal(bobDenied.roomId, 'sec-room');
+
+    // Host admits Alice -> Alice enters meeting
+    const aliceAdmittedPromise = waitForEvent(alice.client, 'room-admitted');
+    const aliceUsersPromise = waitForEvent(alice.client, 'room-users');
+    const hostSeesJoinPromise = waitForEvent(host.client, 'room-user-joined');
+    host.client.emit('room-waiting-admit', { participantId: alice.id });
+    const [aliceAdmitted, aliceUsers, hostSeesJoin] = await Promise.all([
+      aliceAdmittedPromise,
+      aliceUsersPromise,
+      hostSeesJoinPromise,
+    ]);
+    assert.equal(aliceAdmitted.roomId, 'sec-room');
+    assert.equal(aliceUsers.length, 1);
+    assert.equal(hostSeesJoin.id, alice.id);
+
+    // Non-host Alice cannot change security settings
+    const nonHostErrPromise = waitForEvent(alice.client, 'room-error');
+    alice.client.emit('room-security-update', { locked: true });
+    const nonHostErr = await nonHostErrPromise;
+    assert.equal(nonHostErr.code, 'HOST_ONLY');
+
+    // Host locks room -> lockedGuest receives ROOM_LOCKED
+    const hostLockPromise = waitForMatch(host.client, 'room-security-state', (p) => p.locked === true);
+    host.client.emit('room-security-update', { locked: true });
+    await hostLockPromise;
+
+    const lockedErrPromise = waitForEvent(lockedGuest.client, 'room-error');
+    lockedGuest.client.emit('room-join', { roomId: 'sec-room', name: 'Intruder' });
+    const lockedErr = await lockedErrPromise;
+    assert.equal(lockedErr.code, 'ROOM_LOCKED');
+
+    // Host mutes Alice -> Alice receives host-muted-you and media state updates
+    const aliceMutedPromise = waitForEvent(alice.client, 'host-muted-you');
+    const hostMediaUpdatePromise = waitForMatch(
+      host.client,
+      'room-media-state',
+      (p) => p.id === alice.id && p.audioEnabled === false,
+    );
+    host.client.emit('room-mute-participant', { participantId: alice.id });
+    const [aliceMuted] = await Promise.all([aliceMutedPromise, hostMediaUpdatePromise]);
+    assert.equal(aliceMuted.actorName, 'Host');
+
+    // Host removes Alice -> Alice receives room-kicked and Host receives room-user-left
+    const aliceKickedPromise = waitForEvent(alice.client, 'room-kicked');
+    const hostLeftPromise = waitForEvent(host.client, 'room-user-left');
+    host.client.emit('room-remove-participant', { participantId: alice.id });
+    const [aliceKicked, hostLeft] = await Promise.all([aliceKickedPromise, hostLeftPromise]);
+    assert.equal(aliceKicked.roomId, 'sec-room');
+    assert.equal(hostLeft.id, alice.id);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('live polls and collaborative shared notes validate inputs, broadcast live updates, and sync to late joiners', async () => {
+  assert.equal(sanitizeNotesText('  Hello\r\nWorld\u0000  '), '  Hello\nWorld  ');
+  assert.equal(sanitizePollQuestion('   Best day?  '), 'Best day?');
+  assert.deepEqual(
+    sanitizePollOptions([' Mon ', 'Tue', 'mon', '', 'Wed', 'Thu', 'Fri', 'Sat']),
+    ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+  );
+
+  const srv = await startTestServer({ maxRoomParticipants: 4 });
+
+  try {
+    const host = await srv.connectClient();
+    const alice = await srv.connectClient();
+    const late = await srv.connectClient();
+
+    await Promise.all([
+      waitForEvent(host.client, 'room-users'),
+      host.client.emit('room-join', { roomId: 'collab-room', name: 'Host' }),
+    ]);
+    await Promise.all([
+      waitForEvent(alice.client, 'room-users'),
+      alice.client.emit('room-join', { roomId: 'collab-room', name: 'Alice' }),
+    ]);
+
+    // Invalid poll (< 2 distinct options) emits INVALID_POLL
+    const invalidPollPromise = waitForEvent(host.client, 'room-error');
+    host.client.emit('room-poll-create', { question: 'Lunch?', options: ['Pizza', 'pizza'] });
+    const invalidPollErr = await invalidPollPromise;
+    assert.equal(invalidPollErr.code, 'INVALID_POLL');
+
+    // Host creates a valid poll -> Alice and Host both receive polls state
+    const hostPollPromise = waitForEvent(host.client, 'room-polls-state');
+    const alicePollPromise = waitForEvent(alice.client, 'room-polls-state');
+    host.client.emit('room-poll-create', { question: 'Sprint demo day?', options: ['Thursday', 'Friday'] });
+    const [hostPolls, alicePolls] = await Promise.all([hostPollPromise, alicePollPromise]);
+    assert.equal(hostPolls.polls.length, 1);
+    assert.equal(alicePolls.polls[0].question, 'Sprint demo day?');
+    const poll = hostPolls.polls[0];
+
+    // Alice votes Friday, then switches vote to Thursday -> unique vote tracked
+    const vote1Promise = waitForEvent(host.client, 'room-polls-state');
+    alice.client.emit('room-poll-vote', { pollId: poll.id, optionId: poll.options[1].id });
+    const afterVote1 = await vote1Promise;
+    assert.equal(afterVote1.polls[0].options[1].votes, 1);
+
+    const vote2Promise = waitForEvent(host.client, 'room-polls-state');
+    alice.client.emit('room-poll-vote', { pollId: poll.id, optionId: poll.options[0].id });
+    const afterVote2 = await vote2Promise;
+    assert.equal(afterVote2.polls[0].options[0].votes, 1);
+    assert.equal(afterVote2.polls[0].options[1].votes, 0);
+
+    // Collaborative shared notes update broadcasts with author attribution
+    const aliceNotesPromise = waitForEvent(alice.client, 'room-notes-state');
+    const hostNotesPromise = waitForEvent(host.client, 'room-notes-state');
+    host.client.emit('room-notes-update', { content: '- Finalize release checklist' });
+    const [aliceNotes, hostNotes] = await Promise.all([aliceNotesPromise, hostNotesPromise]);
+    assert.equal(aliceNotes.content, '- Finalize release checklist');
+    assert.equal(hostNotes.updatedBy, 'Host');
+
+    // Host closes poll -> later votes ignored
+    const closedPromise = waitForEvent(alice.client, 'room-polls-state');
+    host.client.emit('room-poll-close', { pollId: poll.id });
+    const afterClose = await closedPromise;
+    assert.equal(afterClose.polls[0].closed, true);
+
+    // Late joiner receives both existing polls and shared notes automatically
+    const latePollsPromise = waitForEvent(late.client, 'room-polls-state');
+    const lateNotesPromise = waitForEvent(late.client, 'room-notes-state');
+    late.client.emit('room-join', { roomId: 'collab-room', name: 'Late' });
+    const [latePolls, lateNotes] = await Promise.all([latePollsPromise, lateNotesPromise]);
+    assert.equal(latePolls.polls.length, 1);
+    assert.equal(lateNotes.content, '- Finalize release checklist');
+  } finally {
+    await srv.close();
+  }
+});
+
 

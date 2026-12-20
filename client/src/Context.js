@@ -15,6 +15,7 @@ import {
   SOUNDBOARD_MUTED_STORAGE_KEY,
   playSoundEffect,
 } from './utils/soundboard';
+import { createActiveSpeakerMonitor } from './utils/activeSpeaker';
 
 const SocketContext = createContext();
 
@@ -118,6 +119,20 @@ const ContextProvider = ({ children }) => {
   const [reactions, setReactions] = useState([]);
   const [handQueue, setHandQueue] = useState([]);
   const [unreadHandCount, setUnreadHandCount] = useState(0);
+  const [waitingRoomState, setWaitingRoomState] = useState(null);
+  const [roomSecurity, setRoomSecurity] = useState({
+    hostId: null,
+    waitingRoomEnabled: false,
+    locked: false,
+    waitingList: [],
+  });
+  const [polls, setPolls] = useState([]);
+  const [notesState, setNotesState] = useState({
+    content: '',
+    updatedBy: null,
+    updatedAt: null,
+  });
+  const [activeSpeakerId, setActiveSpeakerId] = useState(null);
 
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -177,6 +192,9 @@ const ContextProvider = ({ children }) => {
   const stopScreenShareRef = useRef(() => {});
   const handQueueRef = useRef([]);
   const isRoomHostRef = useRef(false);
+  const pendingJoinOptionsRef = useRef({ waitingRoomEnabled: false });
+  const prevWaitingIdsRef = useRef(new Set());
+  const speakerMonitorRef = useRef(null);
 
   nameRef.current = name;
   audioEnabledRef.current = audioEnabled;
@@ -196,7 +214,7 @@ const ContextProvider = ({ children }) => {
   callRef.current = call;
   callActiveRef.current = Boolean((callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') && !callEnded);
   handQueueRef.current = handQueue;
-  isRoomHostRef.current = Boolean(breakoutState && breakoutState.hostId && breakoutState.hostId === me);
+  isRoomHostRef.current = Boolean(((roomSecurity && roomSecurity.hostId) || (breakoutState && breakoutState.hostId)) === me && me);
 
   const showToast = useCallback((message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -832,6 +850,7 @@ const ContextProvider = ({ children }) => {
           audioEnabled: audioEnabledRef.current,
           videoEnabled: videoEnabledRef.current,
           isSharingScreen: sharingRef.current,
+          waitingRoomEnabled: Boolean(pendingJoinOptionsRef.current?.waitingRoomEnabled),
         });
       }
     };
@@ -842,6 +861,7 @@ const ContextProvider = ({ children }) => {
       roomPeers.current = {};
       setRoomParticipants([]);
       setJoinedRoom(false);
+      setActiveSpeakerId(null);
       clearHandQueue();
     };
 
@@ -988,10 +1008,17 @@ const ContextProvider = ({ children }) => {
     const handleRoomError = ({ code, message }) => {
       setMediaError(message || 'Room error occurred.');
       showToast(message || 'Room error', 'error');
-      if (code === 'ROOM_FULL' || code === 'INVALID_ROOM') {
+      if (code === 'ROOM_FULL' || code === 'INVALID_ROOM' || code === 'ROOM_LOCKED') {
         roomIdRef.current = '';
+        mainRoomIdRef.current = '';
         setJoinedRoom(false);
+        setWaitingRoomState(null);
         setRoomId('');
+        setMainRoomId('');
+        setPolls([]);
+        setNotesState({ content: '', updatedBy: null, updatedAt: null });
+        setRoomSecurity({ hostId: null, waitingRoomEnabled: false, locked: false, waitingList: [] });
+        prevWaitingIdsRef.current = new Set();
         if (!activePeerId.current) {
           setMeetingStartedAt(null);
           clearChat();
@@ -1050,7 +1077,9 @@ const ContextProvider = ({ children }) => {
 
     const handleBreakoutState = (nextState) => {
       if (!mounted) return;
-      isRoomHostRef.current = Boolean(nextState && nextState.hostId && nextState.hostId === meRef.current);
+      if (nextState && nextState.hostId) {
+        isRoomHostRef.current = nextState.hostId === meRef.current;
+      }
       setBreakoutState(nextState || null);
     };
 
@@ -1153,6 +1182,125 @@ const ContextProvider = ({ children }) => {
       }
     };
 
+    const handleRoomWaiting = ({ roomId: waitRoomId, hostName }) => {
+      if (!mounted) return;
+      setJoinedRoom(false);
+      setWaitingRoomState({
+        roomId: waitRoomId || mainRoomIdRef.current || roomIdRef.current,
+        hostName: hostName || 'Host',
+      });
+    };
+
+    const handleRoomAdmitted = () => {
+      if (!mounted) return;
+      setWaitingRoomState(null);
+      showToast('You were admitted to the meeting', 'success');
+    };
+
+    const handleRoomDenied = ({ message }) => {
+      if (!mounted) return;
+      const reason = message || 'The host declined your request to join this meeting.';
+      roomIdRef.current = '';
+      mainRoomIdRef.current = '';
+      setWaitingRoomState(null);
+      setJoinedRoom(false);
+      setRoomId('');
+      setMainRoomId('');
+      setMediaError(reason);
+      showToast(reason, 'error');
+      window.history.replaceState({}, '', window.location.pathname);
+    };
+
+    const handleRoomKicked = ({ message }) => {
+      if (!mounted) return;
+      const reason = message || 'You were removed from the meeting by the host.';
+      Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
+      Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
+      roomPeers.current = {};
+      roomReconnectCounts.current = {};
+      roomIdRef.current = '';
+      mainRoomIdRef.current = '';
+      activeBreakoutRoomRef.current = null;
+      prevWaitingIdsRef.current = new Set();
+      setWaitingRoomState(null);
+      setJoinedRoom(false);
+      setRoomId('');
+      setMainRoomId('');
+      setRoomParticipants([]);
+      setBreakoutState(null);
+      setActiveBreakoutRoom(null);
+      setBreakoutAnnouncement(null);
+      setPinnedId(null);
+      setPolls([]);
+      setNotesState({ content: '', updatedBy: null, updatedAt: null });
+      setRoomSecurity({ hostId: null, waitingRoomEnabled: false, locked: false, waitingList: [] });
+      if (!activePeerId.current) {
+        setMeetingStartedAt(null);
+        clearChat();
+        clearReactions();
+        clearHandQueue();
+        if (recorderRef.current) recorderRef.current.stop();
+        if (displayStreamRef.current) stopScreenShareRef.current();
+      } else {
+        clearHandQueue();
+      }
+      setMediaError(reason);
+      showToast(reason, 'error');
+      window.history.replaceState({}, '', window.location.pathname);
+    };
+
+    const handleRoomSecurityState = (nextSecurity) => {
+      if (!mounted || !nextSecurity) return;
+      const waitingList = Array.isArray(nextSecurity.waitingList) ? nextSecurity.waitingList : [];
+      const hostId = nextSecurity.hostId || null;
+      const amHost = Boolean(hostId && hostId === meRef.current);
+      if (hostId) {
+        isRoomHostRef.current = amHost;
+      }
+
+      if (amHost) {
+        const previousIds = prevWaitingIdsRef.current;
+        const newlyWaiting = waitingList.filter((entry) => entry && entry.id && !previousIds.has(entry.id));
+        if (newlyWaiting.length > 0) {
+          const newest = newlyWaiting[newlyWaiting.length - 1];
+          showToast(`${newest.name || 'Someone'} is waiting to join`, 'info');
+        }
+      }
+      prevWaitingIdsRef.current = new Set(waitingList.map((entry) => entry.id));
+
+      setRoomSecurity({
+        hostId,
+        waitingRoomEnabled: Boolean(nextSecurity.waitingRoomEnabled),
+        locked: Boolean(nextSecurity.locked),
+        waitingList,
+      });
+    };
+
+    const handleHostMutedYou = ({ actorName }) => {
+      if (!mounted) return;
+      const track = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
+      if (track) {
+        track.enabled = false;
+      }
+      audioEnabledRef.current = false;
+      setAudioEnabled(false);
+      showToast(`${actorName || 'Host'} muted your microphone`, 'info');
+    };
+
+    const handleRoomPollsState = (payload) => {
+      if (!mounted || !payload) return;
+      setPolls(Array.isArray(payload.polls) ? payload.polls : []);
+    };
+
+    const handleRoomNotesState = (payload) => {
+      if (!mounted || !payload) return;
+      setNotesState({
+        content: typeof payload.content === 'string' ? payload.content : '',
+        updatedBy: payload.updatedBy || null,
+        updatedAt: payload.updatedAt || null,
+      });
+    };
+
     socket.on('me', handleMe);
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
@@ -1178,6 +1326,14 @@ const ContextProvider = ({ children }) => {
     socket.on('room-signal', handleRoomSignal);
     socket.on('room-user-left', handleRoomUserLeft);
     socket.on('room-error', handleRoomError);
+    socket.on('room-waiting', handleRoomWaiting);
+    socket.on('room-admitted', handleRoomAdmitted);
+    socket.on('room-denied', handleRoomDenied);
+    socket.on('room-kicked', handleRoomKicked);
+    socket.on('room-security-state', handleRoomSecurityState);
+    socket.on('host-muted-you', handleHostMutedYou);
+    socket.on('room-polls-state', handleRoomPollsState);
+    socket.on('room-notes-state', handleRoomNotesState);
     socket.on('breakout-state', handleBreakoutState);
     socket.on('breakout-moved', handleBreakoutMoved);
     socket.on('breakout-announcement', handleBreakoutAnnouncement);
@@ -1213,6 +1369,14 @@ const ContextProvider = ({ children }) => {
       socket.off('room-signal', handleRoomSignal);
       socket.off('room-user-left', handleRoomUserLeft);
       socket.off('room-error', handleRoomError);
+      socket.off('room-waiting', handleRoomWaiting);
+      socket.off('room-admitted', handleRoomAdmitted);
+      socket.off('room-denied', handleRoomDenied);
+      socket.off('room-kicked', handleRoomKicked);
+      socket.off('room-security-state', handleRoomSecurityState);
+      socket.off('host-muted-you', handleHostMutedYou);
+      socket.off('room-polls-state', handleRoomPollsState);
+      socket.off('room-notes-state', handleRoomNotesState);
       socket.off('breakout-state', handleBreakoutState);
       socket.off('breakout-moved', handleBreakoutMoved);
       socket.off('breakout-announcement', handleBreakoutAnnouncement);
@@ -1232,6 +1396,36 @@ const ContextProvider = ({ children }) => {
   }, [acquireMedia, clearChat, clearHandQueue, clearReactions, createRoomPeer, fetchIceServers, showToast]);
 
   useEffect(() => {
+    const monitor = createActiveSpeakerMonitor({
+      onSpeakerChange: (nextSpeakerId) => {
+        setActiveSpeakerId(nextSpeakerId);
+      },
+    });
+    speakerMonitorRef.current = monitor;
+    return () => {
+      speakerMonitorRef.current = null;
+      monitor.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!speakerMonitorRef.current) return;
+    const sources = [];
+    if (audioEnabled && stream) {
+      sources.push({ id: 'local', stream });
+    }
+    if ((callAccepted || directPeerState === 'connecting') && !callEnded && remoteStream && remoteMediaState.audioEnabled) {
+      sources.push({ id: 'direct-remote', stream: remoteStream });
+    }
+    roomParticipants.forEach((participant) => {
+      if (participant && participant.id && participant.stream && participant.audioEnabled !== false) {
+        sources.push({ id: participant.id, stream: participant.stream });
+      }
+    });
+    speakerMonitorRef.current.setStreams(sources);
+  }, [audioEnabled, stream, callAccepted, directPeerState, callEnded, remoteStream, remoteMediaState.audioEnabled, roomParticipants]);
+
+  useEffect(() => {
     if (mediaReady && roomId && roomId !== roomIdRef.current) {
       roomIdRef.current = roomId;
       socket.emit('room-join', {
@@ -1240,6 +1434,7 @@ const ContextProvider = ({ children }) => {
         audioEnabled: audioEnabledRef.current,
         videoEnabled: videoEnabledRef.current,
         isSharingScreen: sharingRef.current,
+        waitingRoomEnabled: Boolean(pendingJoinOptionsRef.current?.waitingRoomEnabled),
       });
     } else if (mediaReady && roomId && roomId === roomIdRef.current) {
       socket.emit('room-update-name', { name: name || 'Guest' });
@@ -1247,23 +1442,32 @@ const ContextProvider = ({ children }) => {
   }, [mediaReady, roomId, name]);
 
   const leaveRoom = useCallback(() => {
-    if (roomIdRef.current) socket.emit('room-leave', { roomId: roomIdRef.current });
+    if (roomIdRef.current || mainRoomIdRef.current) {
+      socket.emit('room-leave', { roomId: roomIdRef.current || mainRoomIdRef.current });
+    }
     Object.keys(roomReconnectTimers.current).forEach(clearPeerTimer);
     Object.values(roomPeers.current).forEach((peer) => { try { peer.destroy(); } catch (e) { /* ignore */ } });
     roomPeers.current = {};
     roomIdRef.current = '';
     mainRoomIdRef.current = '';
     activeBreakoutRoomRef.current = null;
+    pendingJoinOptionsRef.current = { waitingRoomEnabled: false };
+    prevWaitingIdsRef.current = new Set();
     setRoomParticipants([]);
     setJoinedRoom(false);
+    setWaitingRoomState(null);
     setRoomId('');
     setMainRoomId('');
     setBreakoutState(null);
     setActiveBreakoutRoom(null);
     setBreakoutAnnouncement(null);
     setPinnedId(null);
+    setPolls([]);
+    setNotesState({ content: '', updatedBy: null, updatedAt: null });
+    setRoomSecurity({ hostId: null, waitingRoomEnabled: false, locked: false, waitingList: [] });
     if (!activePeerId.current) {
       setMeetingStartedAt(null);
+      setActiveSpeakerId(null);
       clearChat();
       clearReactions();
       clearHandQueue();
@@ -1275,7 +1479,7 @@ const ContextProvider = ({ children }) => {
     window.history.replaceState({}, '', window.location.pathname);
   }, [clearChat, clearHandQueue, clearReactions]);
 
-  const joinRoom = useCallback((requestedRoomId) => {
+  const joinRoom = useCallback((requestedRoomId, options = {}) => {
     const cleanId = (requestedRoomId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
     if (!cleanId) {
       setMediaError('Enter a valid room name (letters, numbers, hyphens, or underscores).');
@@ -1283,15 +1487,24 @@ const ContextProvider = ({ children }) => {
     }
     if (mainRoomIdRef.current === cleanId && roomIdRef.current) return;
     if (roomIdRef.current && roomIdRef.current !== cleanId) leaveRoom();
+    const joinOptions = {
+      waitingRoomEnabled: Boolean(options?.waitingRoomEnabled),
+    };
+    pendingJoinOptionsRef.current = joinOptions;
+    prevWaitingIdsRef.current = new Set();
     roomIdRef.current = '';
     mainRoomIdRef.current = cleanId;
     activeBreakoutRoomRef.current = null;
     setMediaError('');
     setRoomParticipants([]);
     setJoinedRoom(false);
+    setWaitingRoomState(null);
     setBreakoutState(null);
     setActiveBreakoutRoom(null);
     setBreakoutAnnouncement(null);
+    setPolls([]);
+    setNotesState({ content: '', updatedBy: null, updatedAt: null });
+    setRoomSecurity({ hostId: null, waitingRoomEnabled: joinOptions.waitingRoomEnabled, locked: false, waitingList: [] });
     setMainRoomId(cleanId);
     setRoomId(cleanId);
     window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(cleanId)}`);
@@ -1303,6 +1516,7 @@ const ContextProvider = ({ children }) => {
         audioEnabled: audioEnabledRef.current,
         videoEnabled: videoEnabledRef.current,
         isSharingScreen: sharingRef.current,
+        waitingRoomEnabled: joinOptions.waitingRoomEnabled,
       });
     }
   }, [leaveRoom, mediaReady]);
@@ -1435,6 +1649,72 @@ const ContextProvider = ({ children }) => {
     return true;
   }, []);
 
+  const updateRoomSecurity = useCallback((settings = {}) => {
+    if (!mainRoomIdRef.current) return false;
+    socket.emit('room-security-update', settings);
+    return true;
+  }, []);
+
+  const admitWaitingParticipant = useCallback((participantId) => {
+    if (!mainRoomIdRef.current || !participantId) return false;
+    socket.emit('room-waiting-admit', { participantId });
+    return true;
+  }, []);
+
+  const admitAllWaiting = useCallback(() => {
+    if (!mainRoomIdRef.current) return false;
+    socket.emit('room-waiting-admit', { all: true });
+    return true;
+  }, []);
+
+  const denyWaitingParticipant = useCallback((participantId) => {
+    if (!mainRoomIdRef.current || !participantId) return false;
+    socket.emit('room-waiting-deny', { participantId });
+    return true;
+  }, []);
+
+  const muteParticipant = useCallback((participantId) => {
+    if (!roomIdRef.current || !participantId) return false;
+    socket.emit('room-mute-participant', { participantId });
+    return true;
+  }, []);
+
+  const muteAllParticipants = useCallback(() => {
+    if (!roomIdRef.current) return false;
+    socket.emit('room-mute-participant', { all: true });
+    return true;
+  }, []);
+
+  const removeParticipant = useCallback((participantId) => {
+    if (!mainRoomIdRef.current || !participantId) return false;
+    socket.emit('room-remove-participant', { participantId });
+    return true;
+  }, []);
+
+  const createPoll = useCallback((question, options) => {
+    if (!mainRoomIdRef.current) return false;
+    socket.emit('room-poll-create', { question, options });
+    return true;
+  }, []);
+
+  const votePoll = useCallback((pollId, optionId) => {
+    if (!mainRoomIdRef.current || !pollId || !optionId) return false;
+    socket.emit('room-poll-vote', { pollId, optionId });
+    return true;
+  }, []);
+
+  const closePoll = useCallback((pollId) => {
+    if (!mainRoomIdRef.current || !pollId) return false;
+    socket.emit('room-poll-close', { pollId });
+    return true;
+  }, []);
+
+  const updateSharedNotes = useCallback((content) => {
+    if (!mainRoomIdRef.current) return false;
+    socket.emit('room-notes-update', { content });
+    return true;
+  }, []);
+
   const toggleAudio = async () => {
     const track = localStreamRef.current && localStreamRef.current.getAudioTracks()[0];
     if (!track) {
@@ -1485,6 +1765,9 @@ const ContextProvider = ({ children }) => {
           oldTrack.stop();
         }
         localStreamRef.current.addTrack(newTrack);
+        const refreshed = new MediaStream(localStreamRef.current.getTracks());
+        localStreamRef.current = refreshed;
+        setStream(refreshed);
         if (!processingOverride) showToast('Microphone updated', 'success');
       }
       return true;
@@ -1824,7 +2107,23 @@ const ContextProvider = ({ children }) => {
       breakoutState,
       activeBreakoutRoom,
       breakoutAnnouncement,
-      isRoomHost: Boolean(breakoutState && breakoutState.hostId && breakoutState.hostId === me),
+      isRoomHost: Boolean((((roomSecurity && roomSecurity.hostId) || (breakoutState && breakoutState.hostId)) === me) && me),
+      waitingRoomState,
+      roomSecurity,
+      polls,
+      notesState,
+      activeSpeakerId,
+      updateRoomSecurity,
+      admitWaitingParticipant,
+      admitAllWaiting,
+      denyWaitingParticipant,
+      muteParticipant,
+      muteAllParticipants,
+      removeParticipant,
+      createPoll,
+      votePoll,
+      closePoll,
+      updateSharedNotes,
       startBreakoutRooms,
       assignBreakoutParticipant,
       joinBreakoutRoom,

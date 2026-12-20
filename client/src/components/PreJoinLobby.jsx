@@ -56,11 +56,12 @@ const PreJoinLobby = () => {
 
   const [roomInput, setRoomInput] = useState(roomId || '');
   const [idToCall, setIdToCall] = useState('');
+  const [requireApproval, setRequireApproval] = useState(false);
 
   const handleCreateRoom = () => {
     const newId = generateRoomCode();
     setRoomInput(newId);
-    joinRoom(newId);
+    joinRoom(newId, { waitingRoomEnabled: requireApproval });
   };
 
   return (
@@ -209,6 +210,15 @@ const PreJoinLobby = () => {
               <MeetingRoom fontSize="small" />
               <span>Create instant room</span>
             </button>
+            <label className="vm-checkbox-row" htmlFor="lobby-waiting-room-toggle">
+              <input
+                id="lobby-waiting-room-toggle"
+                type="checkbox"
+                checked={requireApproval}
+                onChange={(e) => setRequireApproval(e.target.checked)}
+              />
+              <span>Require host approval (Waiting room)</span>
+            </label>
             <form
               className="vm-row"
               onSubmit={(e) => {

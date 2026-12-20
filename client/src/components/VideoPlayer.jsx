@@ -32,6 +32,7 @@ const VideoPlayer = () => {
     me,
     reactions,
     handQueue,
+    activeSpeakerId,
     breakoutState,
     activeBreakoutRoom,
     breakoutAnnouncement,
@@ -79,6 +80,7 @@ const VideoPlayer = () => {
     videoEnabled,
     isSharingScreen,
     connectionState: 'connected',
+    isSpeaking: activeSpeakerId === 'local' && audioEnabled,
     reactions: getTileReactions('local'),
     ...getTileHandInfo('local'),
   });
@@ -94,22 +96,25 @@ const VideoPlayer = () => {
       videoEnabled: remoteMediaState.videoEnabled,
       isSharingScreen: remoteMediaState.isSharingScreen,
       connectionState: remoteStream ? 'connected' : (directPeerState === 'idle' ? 'connecting' : directPeerState),
+      isSpeaking: activeSpeakerId === 'direct-remote' && remoteMediaState.audioEnabled,
       reactions: getTileReactions('direct-remote'),
       ...getTileHandInfo('direct-remote'),
     });
   }
 
   roomParticipants.forEach((participant) => {
+    const pAudio = participant.audioEnabled !== undefined ? participant.audioEnabled : true;
     tiles.push({
       id: participant.id,
       label: participant.name || 'Participant',
       stream: participant.stream || null,
       muted: false,
       mirrored: false,
-      audioEnabled: participant.audioEnabled !== undefined ? participant.audioEnabled : true,
+      audioEnabled: pAudio,
       videoEnabled: participant.videoEnabled !== undefined ? participant.videoEnabled : true,
       isSharingScreen: Boolean(participant.isSharingScreen),
       connectionState: participant.connectionState || (participant.stream ? 'connected' : 'connecting'),
+      isSpeaking: activeSpeakerId === participant.id && pAudio,
       onReconnect: () => reconnectRoomPeer(participant.id),
       reactions: getTileReactions(participant.id),
       ...getTileHandInfo(participant.id),

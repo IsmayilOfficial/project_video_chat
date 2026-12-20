@@ -6,6 +6,7 @@ import {
   Refresh,
   Fullscreen,
   FullscreenExit,
+  GraphicEq,
 } from '@material-ui/icons';
 import HandRaiseIcon from './HandRaiseIcon';
 
@@ -33,6 +34,7 @@ const VideoTile = ({
   reactions = [],
   handRaised = false,
   handQueuePosition = null,
+  isSpeaking = false,
 }) => {
   const videoRef = useRef(null);
 
@@ -52,8 +54,8 @@ const VideoTile = ({
 
   return (
     <article
-      className={`vm-tile ${isPinned ? 'vm-tile--pinned' : ''} ${handRaised ? 'vm-tile--hand-raised' : ''}`}
-      aria-label={`${label}${handRaised ? ', hand raised' : ''} video tile`}
+      className={`vm-tile ${isPinned ? 'vm-tile--pinned' : ''} ${handRaised ? 'vm-tile--hand-raised' : ''} ${isSpeaking ? 'vm-tile--speaking' : ''}`}
+      aria-label={`${label}${isSpeaking ? ', speaking' : ''}${handRaised ? ', hand raised' : ''} video tile`}
     >
       {showVideo ? (
         <video
@@ -141,6 +143,15 @@ const VideoTile = ({
           {connectionState === 'connecting' && <span>Connecting…</span>}
           {connectionState === 'reconnecting' && <span className="vm-state-warn">Reconnecting…</span>}
           {connectionState === 'failed' && <span className="vm-state-error">Connection failed</span>}
+          {isSpeaking && audioEnabled && (
+            <span
+              className="vm-tile-speaking-badge"
+              title="Speaking"
+              aria-label="Speaking"
+            >
+              <GraphicEq style={{ fontSize: 16 }} />
+            </span>
+          )}
           {!audioEnabled && (
             <span title="Microphone muted" aria-label="Microphone muted" style={{ display: 'inline-flex', alignItems: 'center', color: '#f87171' }}>
               <MicOff style={{ fontSize: 16 }} />

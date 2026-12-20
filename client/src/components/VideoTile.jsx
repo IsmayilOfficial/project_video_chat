@@ -7,6 +7,7 @@ import {
   Fullscreen,
   FullscreenExit,
 } from '@material-ui/icons';
+import HandRaiseIcon from './HandRaiseIcon';
 
 const getInitials = (label) => {
   const cleaned = (label || 'G').trim();
@@ -30,6 +31,8 @@ const VideoTile = ({
   onTogglePin,
   onReconnect,
   reactions = [],
+  handRaised = false,
+  handQueuePosition = null,
 }) => {
   const videoRef = useRef(null);
 
@@ -49,8 +52,8 @@ const VideoTile = ({
 
   return (
     <article
-      className={`vm-tile ${isPinned ? 'vm-tile--pinned' : ''}`}
-      aria-label={`${label} video tile`}
+      className={`vm-tile ${isPinned ? 'vm-tile--pinned' : ''} ${handRaised ? 'vm-tile--hand-raised' : ''}`}
+      aria-label={`${label}${handRaised ? ', hand raised' : ''} video tile`}
     >
       {showVideo ? (
         <video
@@ -83,6 +86,19 @@ const VideoTile = ({
               {item.emoji}
             </span>
           ))}
+        </div>
+      )}
+
+      {handRaised && (
+        <div
+          className="vm-tile-hand-badge"
+          role="status"
+          aria-label={handQueuePosition ? `Hand raised, number ${handQueuePosition} in queue` : 'Hand raised'}
+        >
+          <HandRaiseIcon size={15} />
+          <span className="vm-tabular">
+            {handQueuePosition ? `#${handQueuePosition} · Hand raised` : 'Hand raised'}
+          </span>
         </div>
       )}
 

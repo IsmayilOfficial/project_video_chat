@@ -90,8 +90,41 @@ const attachSignaling = (httpServer, {
   const roomHosts = new Map();
   const breakoutSessions = new Map();
   const breakoutRoomsIndex = new Map();
+  const roomHandQueues = new Map();
 
   const meetingChannel = (mainRoomId) => `meeting:${mainRoomId}`;
+
+  const getHandQueue = (roomId) => {
+    const queue = roomHandQueues.get(roomId);
+    return queue ? queue.map((entry) => ({ ...entry })) : [];
+  };
+
+  const emitHandQueue = (roomId, lastAction = null) => {
+    if (!roomId) return;
+    io.to(roomId).emit('room-hand-queue', {
+      roomId,
+      queue: getHandQueue(roomId),
+      lastAction,
+    });
+  };
+
+  const removeSocketFromHandQueue = (roomId, socketId) => {
+    if (!roomId || !socketId) return null;
+    const queue = roomHandQueues.get(roomId);
+    if (!queue || queue.length === 0) return null;
+    const index = queue.findIndex((entry) => entry.id === socketId);
+    if (index === -1) return null;
+    const [removed] = queue.splice(index, 1);
+    if (queue.length === 0) {
+      roomHandQueues.delete(roomId);
+    }
+    return removed;
+  };
+
+  const isSocketMeetingHost = (targetSocket) => {
+    const mainRoomId = targetSocket?.data?.mainRoomId;
+    return Boolean(mainRoomId && roomHosts.get(mainRoomId) === targetSocket.id);
+  };
 
   const checkRateLimit = (socket) => {
     const now = Date.now();
@@ -155,6 +188,7 @@ const attachSignaling = (httpServer, {
       session.rooms.forEach((room) => {
         breakoutRoomsIndex.delete(room.id);
         roomMessages.delete(room.id);
+        roomHandQueues.delete(room.id);
         const subMembers = roomMembers.get(room.id);
         if (subMembers && subMembers.size === 0) {
           roomMembers.delete(room.id);
@@ -170,12 +204,23 @@ const attachSignaling = (httpServer, {
     if (members) {
       existed = members.delete(socket.id);
       socket.leave(roomId);
+      const removedHand = removeSocketFromHandQueue(roomId, socket.id);
       if (existed) {
         socket.to(roomId).emit('room-user-left', { id: socket.id });
+        if (removedHand && members.size > 0) {
+          emitHandQueue(roomId, {
+            type: 'left',
+            targetId: socket.id,
+            targetName: removedHand.name,
+            actorId: socket.id,
+            actorName: removedHand.name,
+          });
+        }
         logger?.info('room.left', { socketId: socket.id, roomId, remaining: members.size });
       }
       if (members.size === 0) {
         roomMembers.delete(roomId);
+        roomHandQueues.delete(roomId);
         const mainRoomId = socket.data.mainRoomId;
         const preserveMainChat = keepMainMeeting && mainRoomId && roomId === mainRoomId && meetingMembers.has(mainRoomId);
         if (!preserveMainChat) {
@@ -201,6 +246,7 @@ const attachSignaling = (httpServer, {
           roomHosts.delete(mainRoomId);
           cleanupBreakoutMetadata(mainRoomId);
           roomMessages.delete(mainRoomId);
+          roomHandQueues.delete(mainRoomId);
         } else {
           if (roomHosts.get(mainRoomId) === socket.id) {
             const nextHost = mMembers.values().next().value;
@@ -230,6 +276,7 @@ const attachSignaling = (httpServer, {
       audioEnabled: previousRecord ? previousRecord.audioEnabled : true,
       videoEnabled: previousRecord ? previousRecord.videoEnabled : true,
       isSharingScreen: previousRecord ? previousRecord.isSharingScreen : false,
+      handRaised: false,
     };
 
     if (currentRoomId) {
@@ -261,6 +308,11 @@ const attachSignaling = (httpServer, {
 
     targetSocket.emit('room-users', existingUsers);
     targetSocket.emit('room-chat-history', roomMessages.get(targetRoomId) || []);
+    targetSocket.emit('room-hand-queue', {
+      roomId: targetRoomId,
+      queue: getHandQueue(targetRoomId),
+      lastAction: null,
+    });
     targetSocket.to(targetRoomId).emit('room-user-joined', memberRecord);
     logger?.info('breakout.moved', { socketId: targetSocket.id, mainRoomId, targetRoomId });
   };
@@ -402,6 +454,21 @@ const attachSignaling = (httpServer, {
       io.to(peerId).emit('call-soundboard', eventPayload);
     });
 
+    socket.on('call-hand-raise', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const peerId = peerBySocket.get(socket.id);
+      if (!peerId || !io.sockets.sockets.has(peerId)) return;
+      const handRaised = Boolean(payload?.raised);
+      const eventPayload = {
+        from: socket.id,
+        name: sanitizeName(payload?.name),
+        handRaised,
+        raisedAt: handRaised ? new Date().toISOString() : null,
+      };
+      io.to(socket.id).emit('call-hand-state', eventPayload);
+      io.to(peerId).emit('call-hand-state', eventPayload);
+    });
+
     socket.on('endCall', (payload = {}) => {
       const targetId = typeof payload?.to === 'string' && payload.to.trim()
         ? payload.to.trim()
@@ -468,6 +535,7 @@ const attachSignaling = (httpServer, {
         audioEnabled: typeof payload?.audioEnabled === 'boolean' ? payload.audioEnabled : true,
         videoEnabled: typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : true,
         isSharingScreen: typeof payload?.isSharingScreen === 'boolean' ? payload.isSharingScreen : false,
+        handRaised: false,
       };
 
       const existingUsers = Array.from(members.values()).filter((member) => member.id !== socket.id);
@@ -490,6 +558,11 @@ const attachSignaling = (httpServer, {
 
       socket.emit('room-users', existingUsers);
       socket.emit('room-chat-history', roomMessages.get(roomId) || []);
+      socket.emit('room-hand-queue', {
+        roomId,
+        queue: getHandQueue(roomId),
+        lastAction: null,
+      });
       socket.to(roomId).emit('room-user-joined', memberRecord);
       emitBreakoutState(roomId);
       logger?.info('room.joined', { socketId: socket.id, roomId, participantCount: mMembers.size });
@@ -505,6 +578,15 @@ const attachSignaling = (httpServer, {
       existing.name = name;
       socket.data.displayName = name;
       socket.to(roomId).emit('room-user-renamed', { id: socket.id, name });
+
+      const queue = roomHandQueues.get(roomId);
+      if (queue) {
+        const handEntry = queue.find((entry) => entry.id === socket.id);
+        if (handEntry) {
+          handEntry.name = name;
+          emitHandQueue(roomId, null);
+        }
+      }
 
       const mainRoomId = socket.data.mainRoomId;
       const mMembers = mainRoomId && meetingMembers.get(mainRoomId);
@@ -619,6 +701,118 @@ const attachSignaling = (httpServer, {
         label: sound.label,
         emoji: sound.emoji,
         timestamp: new Date().toISOString(),
+      });
+    });
+
+    socket.on('room-hand-raise', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const roomId = socket.data.roomId;
+      const members = roomId && roomMembers.get(roomId);
+      const sender = members && members.get(socket.id);
+      if (!sender) return;
+
+      const shouldRaise = payload?.raised !== undefined ? Boolean(payload.raised) : !sender.handRaised;
+      let queue = roomHandQueues.get(roomId) || [];
+
+      if (shouldRaise) {
+        const existingIndex = queue.findIndex((entry) => entry.id === socket.id);
+        sender.handRaised = true;
+        if (existingIndex === -1) {
+          const entry = {
+            id: socket.id,
+            name: sender.name,
+            raisedAt: new Date().toISOString(),
+          };
+          queue = [...queue, entry];
+          roomHandQueues.set(roomId, queue);
+          emitHandQueue(roomId, {
+            type: 'raised',
+            targetId: socket.id,
+            targetName: sender.name,
+            actorId: socket.id,
+            actorName: sender.name,
+          });
+        } else {
+          emitHandQueue(roomId, null);
+        }
+      } else {
+        const removed = removeSocketFromHandQueue(roomId, socket.id);
+        sender.handRaised = false;
+        if (removed) {
+          emitHandQueue(roomId, {
+            type: 'lowered',
+            targetId: socket.id,
+            targetName: sender.name,
+            actorId: socket.id,
+            actorName: sender.name,
+          });
+        }
+      }
+    });
+
+    socket.on('room-hand-lower', (payload = {}) => {
+      if (!checkRateLimit(socket)) return;
+      const roomId = socket.data.roomId;
+      const members = roomId && roomMembers.get(roomId);
+      const actor = members && members.get(socket.id);
+      if (!actor) return;
+
+      const targetId = typeof payload?.participantId === 'string' && payload.participantId.trim()
+        ? payload.participantId.trim()
+        : socket.id;
+
+      const isHost = isSocketMeetingHost(socket);
+      if (targetId !== socket.id && !isHost) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can lower another participant’s hand.',
+        });
+        return;
+      }
+
+      const targetMember = members.get(targetId);
+      const removed = removeSocketFromHandQueue(roomId, targetId);
+      if (targetMember) {
+        targetMember.handRaised = false;
+      }
+      if (removed) {
+        emitHandQueue(roomId, {
+          type: targetId === socket.id ? 'lowered' : 'lowered-by-host',
+          targetId,
+          targetName: removed.name || targetMember?.name || 'Participant',
+          actorId: socket.id,
+          actorName: actor.name,
+        });
+      }
+    });
+
+    socket.on('room-hand-lower-all', () => {
+      if (!checkRateLimit(socket)) return;
+      const roomId = socket.data.roomId;
+      const members = roomId && roomMembers.get(roomId);
+      const actor = members && members.get(socket.id);
+      if (!actor) return;
+
+      if (!isSocketMeetingHost(socket)) {
+        socket.emit('room-error', {
+          code: 'HOST_ONLY',
+          message: 'Only the meeting host can lower all hands.',
+        });
+        return;
+      }
+
+      const currentQueue = roomHandQueues.get(roomId) || [];
+      if (currentQueue.length === 0) return;
+
+      members.forEach((member) => {
+        member.handRaised = false;
+      });
+      roomHandQueues.delete(roomId);
+      emitHandQueue(roomId, {
+        type: 'lowered-all',
+        actorId: socket.id,
+        actorName: actor.name,
+        count: currentQueue.length,
       });
     });
 

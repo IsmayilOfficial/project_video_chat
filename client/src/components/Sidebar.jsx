@@ -20,6 +20,7 @@ import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
 import AudioProcessingControls from './AudioProcessingControls';
 import BreakoutRoomsPanel from './BreakoutRoomsPanel';
+import HandRaiseIcon from './HandRaiseIcon';
 import { formatRecordingDuration, formatFileSize } from '../utils/meetingRecorder';
 
 const connectionLabel = (state) => {
@@ -75,6 +76,11 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
     startRecording,
     stopRecording,
     deleteRecording,
+    handQueue,
+    isRoomHost,
+    lowerParticipantHand,
+    lowerAllHands,
+    markHandsRead,
   } = useContext(SocketContext);
 
   const [idToCall, setIdToCall] = useState('');
@@ -87,8 +93,10 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
       if (chatEndRef.current && typeof chatEndRef.current.scrollIntoView === 'function') {
         chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
       }
+    } else if (activeTab === 'participants') {
+      markHandsRead();
     }
-  }, [activeTab, chatMessages.length, markChatRead]);
+  }, [activeTab, chatMessages.length, handQueue.length, markChatRead, markHandsRead]);
 
   const handleSendChat = (event) => {
     event.preventDefault();
@@ -148,7 +156,18 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
             className={`vm-tab ${activeTab === 'participants' ? 'vm-tab--active' : ''}`}
             onClick={() => onChangeTab('participants')}
           >
-            People ({participants.length})
+            <span className="vm-tab-inline vm-tabular">
+              <span>People ({participants.length})</span>
+              {handQueue.length > 0 && (
+                <span
+                  className="vm-tab-hand-count"
+                  title={`${handQueue.length} raised ${handQueue.length === 1 ? 'hand' : 'hands'}`}
+                >
+                  <HandRaiseIcon size={12} />
+                  <span>{handQueue.length}</span>
+                </span>
+              )}
+            </span>
           </button>
           {(mainRoomId || roomId) && (
             <button
@@ -234,6 +253,67 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
           </div>
         ) : activeTab === 'participants' ? (
           <>
+            {(handQueue.length > 0 || isRoomHost) && (
+              <section className="vm-hand-queue-panel" aria-label="Raised hands notification queue">
+                <div className="vm-hand-queue-head">
+                  <div className="vm-row" style={{ gap: 8, minWidth: 0 }}>
+                    <HandRaiseIcon size={16} style={{ color: 'var(--warning-text)' }} />
+                    <span className="vm-section-title vm-tabular" style={{ margin: 0, fontSize: 14 }}>
+                      Raised hands {handQueue.length > 0 ? `(${handQueue.length})` : ''}
+                    </span>
+                  </div>
+                  {isRoomHost && roomId && handQueue.length > 0 && (
+                    <button
+                      type="button"
+                      className="vm-btn vm-btn--secondary"
+                      style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                      onClick={lowerAllHands}
+                    >
+                      Lower all
+                    </button>
+                  )}
+                </div>
+
+                {handQueue.length > 0 ? (
+                  <div className="vm-hand-queue-list" role="list">
+                    {handQueue.map((entry, idx) => {
+                      const isSelf = entry.id === me;
+                      const displayName = isSelf ? `${entry.name || name || 'You'} (You)` : (entry.name || 'Participant');
+                      const canLower = isRoomHost || isSelf;
+                      return (
+                        <div key={entry.id} className="vm-hand-queue-row" role="listitem">
+                          <div className="vm-row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+                            <span className="vm-hand-queue-rank vm-tabular">#{idx + 1}</span>
+                            <div className="vm-participant-info">
+                              <span className="vm-participant-title">{displayName}</span>
+                              <span className="vm-participant-sub vm-tabular">
+                                {entry.raisedAt ? `Raised at ${formatMessageTime(entry.raisedAt)}` : 'Hand raised'}
+                              </span>
+                            </div>
+                          </div>
+                          {canLower && (
+                            <button
+                              type="button"
+                              className="vm-btn vm-btn--secondary"
+                              style={{ minHeight: 30, padding: '4px 10px', fontSize: 12 }}
+                              onClick={() => lowerParticipantHand(entry.id)}
+                              aria-label={`Lower ${isSelf ? 'your' : `${entry.name || 'participant'}'s`} hand`}
+                            >
+                              Lower
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="vm-hand-queue-empty">
+                    Participants who raise their hand appear here in queue order.
+                  </p>
+                )}
+              </section>
+            )}
+
             {(mainRoomId || roomId) && (
               <div className="vm-stack">
                 <div className="vm-section-title">Invite others</div>
@@ -248,13 +328,31 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
             )}
 
             <div className="vm-participant-list">
-              {participants.map((p) => (
+              {participants.map((p) => {
+                const handIndex = p.id === 'local'
+                  ? handQueue.findIndex((entry) => entry.id === me)
+                  : (p.id === 'direct-remote'
+                    ? handQueue.findIndex((entry) => entry.id !== me)
+                    : handQueue.findIndex((entry) => entry.id === p.id));
+                const handPosition = handIndex !== -1 ? handIndex + 1 : null;
+
+                return (
                 <div key={p.id} className="vm-participant-row">
                   <div className="vm-participant-info">
                     <span className="vm-participant-title">{p.name}</span>
                     <span className="vm-participant-sub">{p.status}</span>
                   </div>
                   <div className="vm-participant-icons">
+                    {handPosition && (
+                      <span
+                        className="vm-participant-hand vm-tabular"
+                        title={`Hand raised (#${handPosition})`}
+                        aria-label={`Hand raised, number ${handPosition} in queue`}
+                      >
+                        <HandRaiseIcon size={14} />
+                        <span>#{handPosition}</span>
+                      </span>
+                    )}
                     {p.onReconnect && (p.rawState === 'failed' || p.rawState === 'reconnecting') && (
                       <button
                         type="button"
@@ -276,7 +374,8 @@ const Sidebar = ({ children, activeTab, onChangeTab, onClose }) => {
                       : <VideocamOff style={{ fontSize: 17 }} titleAccess="Camera off" />}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </>
         ) : activeTab === 'breakout' ? (

@@ -710,3 +710,143 @@ test('sanitizeSoundEffect and room/1:1 soundboard signaling validate effects and
     await srv.close();
   }
 });
+
+test('hand-raise manages FIFO queue, host-only lower controls, late-joiner sync, breakout/leave cleanup, and 1:1 call state', async () => {
+  const srv = await startTestServer({ maxRoomParticipants: 5 });
+
+  const waitForQueueMatch = (emitter, predicate, timeoutMs = 4000) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      emitter.off('room-hand-queue', handler);
+      reject(new Error('Timed out waiting for matching room-hand-queue event'));
+    }, timeoutMs);
+    const handler = (payload) => {
+      if (predicate(payload)) {
+        clearTimeout(timer);
+        emitter.off('room-hand-queue', handler);
+        resolve(payload);
+      }
+    };
+    emitter.on('room-hand-queue', handler);
+  });
+
+  try {
+    const host = await srv.connectClient();
+    const bob = await srv.connectClient();
+    const carol = await srv.connectClient();
+    const lateJoiner = await srv.connectClient();
+
+    const hostInitialQueuePromise = waitForEvent(host.client, 'room-hand-queue');
+    host.client.emit('room-join', { roomId: 'hand-room', name: 'Host' });
+    const hostInitialQueue = await hostInitialQueuePromise;
+    assert.deepEqual(hostInitialQueue.queue, []);
+
+    await Promise.all([
+      waitForEvent(bob.client, 'room-users'),
+      bob.client.emit('room-join', { roomId: 'hand-room', name: 'Bob' }),
+    ]);
+    await Promise.all([
+      waitForEvent(carol.client, 'room-users'),
+      carol.client.emit('room-join', { roomId: 'hand-room', name: 'Carol' }),
+    ]);
+
+    // Bob raises first, Carol raises second -> FIFO queue [Bob, Carol]
+    const hostBobQueuePromise = waitForQueueMatch(host.client, (p) => p.queue.length === 1);
+    bob.client.emit('room-hand-raise', { raised: true });
+    const afterBobQueue = await hostBobQueuePromise;
+    assert.equal(afterBobQueue.queue[0].id, bob.id);
+    assert.equal(afterBobQueue.lastAction.type, 'raised');
+
+    const hostCarolQueuePromise = waitForQueueMatch(host.client, (p) => p.queue.length === 2);
+    carol.client.emit('room-hand-raise', { raised: true });
+    const afterCarolQueue = await hostCarolQueuePromise;
+    assert.deepEqual(afterCarolQueue.queue.map((e) => e.id), [bob.id, carol.id]);
+
+    // Idempotent re-raise keeps Bob at #1
+    const hostReraisePromise = waitForQueueMatch(host.client, (p) => p.queue.length === 2 && p.lastAction === null);
+    bob.client.emit('room-hand-raise', { raised: true });
+    const afterReraise = await hostReraisePromise;
+    assert.deepEqual(afterReraise.queue.map((e) => e.id), [bob.id, carol.id]);
+
+    // Rename updates queued name
+    const renamedQueuePromise = waitForQueueMatch(host.client, (p) => p.queue[0]?.name === 'Bobby');
+    bob.client.emit('room-update-name', { name: 'Bobby' });
+    const renamedQueue = await renamedQueuePromise;
+    assert.equal(renamedQueue.queue[0].name, 'Bobby');
+
+    // Late joiner receives active hand queue
+    const lateQueuePromise = waitForEvent(lateJoiner.client, 'room-hand-queue');
+    lateJoiner.client.emit('room-join', { roomId: 'hand-room', name: 'Dan' });
+    const lateQueue = await lateQueuePromise;
+    assert.deepEqual(lateQueue.queue.map((e) => e.id), [bob.id, carol.id]);
+
+    // Non-host cannot lower someone else's hand
+    const nonHostErrPromise = waitForEvent(carol.client, 'room-error');
+    carol.client.emit('room-hand-lower', { participantId: bob.id });
+    const nonHostErr = await nonHostErrPromise;
+    assert.equal(nonHostErr.code, 'HOST_ONLY');
+
+    // Host lowers Bob's hand specifically -> Carol moves to #1
+    const loweredByHostPromise = waitForQueueMatch(bob.client, (p) => p.lastAction?.type === 'lowered-by-host');
+    host.client.emit('room-hand-lower', { participantId: bob.id });
+    const afterLowerBob = await loweredByHostPromise;
+    assert.deepEqual(afterLowerBob.queue.map((e) => e.id), [carol.id]);
+    assert.equal(afterLowerBob.lastAction.targetId, bob.id);
+
+    // Bob raises again, then Host lowers all hands
+    const bobRaiseHostPromise = waitForQueueMatch(host.client, (p) => p.queue.length === 2);
+    bob.client.emit('room-hand-raise', { raised: true });
+    await bobRaiseHostPromise;
+
+    const lowerAllPromise = waitForQueueMatch(carol.client, (p) => p.lastAction?.type === 'lowered-all');
+    host.client.emit('room-hand-lower-all');
+    const afterLowerAll = await lowerAllPromise;
+    assert.deepEqual(afterLowerAll.queue, []);
+
+    // Leaving room removes raised hand automatically
+    const raiseBeforeLeave = waitForQueueMatch(host.client, (p) => p.queue.length === 1 && p.queue[0].id === lateJoiner.id);
+    lateJoiner.client.emit('room-hand-raise', { raised: true });
+    await raiseBeforeLeave;
+
+    const afterLeavePromise = waitForQueueMatch(host.client, (p) => p.lastAction?.type === 'left' && p.queue.length === 0);
+    lateJoiner.client.emit('room-leave', { roomId: 'hand-room' });
+    const afterLeave = await afterLeavePromise;
+    assert.deepEqual(afterLeave.queue, []);
+
+    // Moving into a breakout room clears main-room hand and gives clean sub-room queue
+    const bobRaiseBeforeBreakout = waitForEvent(host.client, 'room-hand-queue');
+    bob.client.emit('room-hand-raise', { raised: true });
+    await bobRaiseBeforeBreakout;
+
+    const bobMovedPromise = waitForEvent(bob.client, 'breakout-moved');
+    const hostBreakoutHandClearPromise = waitForEvent(host.client, 'room-hand-queue');
+    host.client.emit('breakout-start', { roomCount: 2, assignmentMode: 'auto' });
+    const [bobMoved, hostAfterBreakout] = await Promise.all([
+      bobMovedPromise,
+      hostBreakoutHandClearPromise,
+    ]);
+    assert.equal(bobMoved.isMainRoom, false);
+    assert.deepEqual(hostAfterBreakout.queue, []);
+
+    // Direct 1:1 call hand raise
+    const caller = await srv.connectClient();
+    const callee = await srv.connectClient();
+    const incomingPromise = waitForEvent(callee.client, 'callUser');
+    caller.client.emit('callUser', { userToCall: callee.id, signalData: { type: 'offer' }, name: 'Caller' });
+    await incomingPromise;
+
+    const acceptedPromise = waitForEvent(caller.client, 'callAccepted');
+    callee.client.emit('answerCall', { to: caller.id, signal: { type: 'answer' } });
+    await acceptedPromise;
+
+    const callerHandPromise = waitForEvent(caller.client, 'call-hand-state');
+    const calleeHandPromise = waitForEvent(callee.client, 'call-hand-state');
+    callee.client.emit('call-hand-raise', { raised: true, name: 'Callee' });
+    const [callerHand, calleeHand] = await Promise.all([callerHandPromise, calleeHandPromise]);
+    assert.equal(callerHand.from, callee.id);
+    assert.equal(callerHand.handRaised, true);
+    assert.equal(calleeHand.handRaised, true);
+  } finally {
+    await srv.close();
+  }
+});
+

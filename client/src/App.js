@@ -48,6 +48,7 @@ const App = () => {
     copyInviteLink,
     toast,
     setChatOpen,
+    setParticipantsOpen,
     isRecording,
     recordingStartedAt,
   } = useContext(SocketContext);
@@ -76,7 +77,8 @@ const App = () => {
 
   useEffect(() => {
     setChatOpen(drawerTab === 'chat');
-  }, [drawerTab, setChatOpen]);
+    setParticipantsOpen(drawerTab === 'participants');
+  }, [drawerTab, setChatOpen, setParticipantsOpen]);
 
   const inMeeting = Boolean(
     roomId

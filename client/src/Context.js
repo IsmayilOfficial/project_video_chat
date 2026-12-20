@@ -116,6 +116,8 @@ const ContextProvider = ({ children }) => {
   const [recordings, setRecordings] = useState([]);
   const [recordingSupported] = useState(() => typeof MediaRecorder !== 'undefined');
   const [reactions, setReactions] = useState([]);
+  const [handQueue, setHandQueue] = useState([]);
+  const [unreadHandCount, setUnreadHandCount] = useState(0);
 
   const [isSharingScreen, setIsSharingScreen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -158,6 +160,7 @@ const ContextProvider = ({ children }) => {
   const soundboardMutedRef = useRef(soundboardMuted);
   const toastTimerRef = useRef(null);
   const isChatOpenRef = useRef(false);
+  const isParticipantsOpenRef = useRef(false);
   const seenMessageIdsRef = useRef(new Set());
   const seenReactionIdsRef = useRef(new Set());
   const seenSoundIdsRef = useRef(new Set());
@@ -172,6 +175,8 @@ const ContextProvider = ({ children }) => {
   const callRef = useRef({});
   const callActiveRef = useRef(false);
   const stopScreenShareRef = useRef(() => {});
+  const handQueueRef = useRef([]);
+  const isRoomHostRef = useRef(false);
 
   nameRef.current = name;
   audioEnabledRef.current = audioEnabled;
@@ -190,6 +195,8 @@ const ContextProvider = ({ children }) => {
   pinnedIdRef.current = pinnedId;
   callRef.current = call;
   callActiveRef.current = Boolean((callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') && !callEnded);
+  handQueueRef.current = handQueue;
+  isRoomHostRef.current = Boolean(breakoutState && breakoutState.hostId && breakoutState.hostId === me);
 
   const showToast = useCallback((message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -222,6 +229,21 @@ const ContextProvider = ({ children }) => {
 
   const markChatRead = useCallback(() => {
     setUnreadChatCount(0);
+  }, []);
+
+  const clearHandQueue = useCallback(() => {
+    handQueueRef.current = [];
+    setHandQueue([]);
+    setUnreadHandCount(0);
+  }, []);
+
+  const setParticipantsOpen = useCallback((isOpen) => {
+    isParticipantsOpenRef.current = Boolean(isOpen);
+    if (isOpen) setUnreadHandCount(0);
+  }, []);
+
+  const markHandsRead = useCallback(() => {
+    setUnreadHandCount(0);
   }, []);
 
   const stopRecording = useCallback(() => {
@@ -820,6 +842,7 @@ const ContextProvider = ({ children }) => {
       roomPeers.current = {};
       setRoomParticipants([]);
       setJoinedRoom(false);
+      clearHandQueue();
     };
 
     const handleConnectError = () => {
@@ -864,6 +887,7 @@ const ContextProvider = ({ children }) => {
         setMeetingStartedAt(null);
         clearChat();
         clearReactions();
+        clearHandQueue();
         if (recorderRef.current) recorderRef.current.stop();
         if (displayStreamRef.current) stopScreenShareRef.current();
       }
@@ -972,6 +996,7 @@ const ContextProvider = ({ children }) => {
           setMeetingStartedAt(null);
           clearChat();
           clearReactions();
+          clearHandQueue();
         }
         window.history.replaceState({}, '', window.location.pathname);
       }
@@ -1025,6 +1050,7 @@ const ContextProvider = ({ children }) => {
 
     const handleBreakoutState = (nextState) => {
       if (!mounted) return;
+      isRoomHostRef.current = Boolean(nextState && nextState.hostId && nextState.hostId === meRef.current);
       setBreakoutState(nextState || null);
     };
 
@@ -1044,6 +1070,7 @@ const ContextProvider = ({ children }) => {
       setPinnedId(null);
       clearChat();
       clearReactions();
+      clearHandQueue();
 
       if (isMainRoom) {
         setActiveBreakoutRoom(null);
@@ -1075,6 +1102,57 @@ const ContextProvider = ({ children }) => {
       showToast(`${soundEvent.emoji || ''} ${soundEvent.label} (${actor})`.trim(), 'info');
     };
 
+    const handleRoomHandQueue = ({ roomId: queueRoomId, queue, lastAction }) => {
+      if (!mounted) return;
+      if (queueRoomId && roomIdRef.current && queueRoomId !== roomIdRef.current) return;
+      const normalized = Array.isArray(queue) ? queue : [];
+      handQueueRef.current = normalized;
+      setHandQueue(normalized);
+
+      if (normalized.length === 0 || isParticipantsOpenRef.current) {
+        setUnreadHandCount(0);
+      }
+
+      if (lastAction?.type === 'raised' && lastAction.targetId !== meRef.current) {
+        if (isRoomHostRef.current) {
+          if (!isParticipantsOpenRef.current) {
+            setUnreadHandCount((count) => count + 1);
+          }
+          showToast(`${lastAction.targetName || 'Participant'} raised a hand`, 'info');
+        }
+      } else if (lastAction?.type === 'lowered-by-host' && lastAction.targetId === meRef.current) {
+        showToast(`${lastAction.actorName || 'Host'} lowered your hand`, 'info');
+      } else if (lastAction?.type === 'lowered-all' && lastAction.actorId !== meRef.current) {
+        showToast(`${lastAction.actorName || 'Host'} lowered all hands`, 'info');
+      }
+    };
+
+    const handleCallHandState = ({ from, name: senderName, handRaised: nextRaised, raisedAt }) => {
+      if (!mounted || !from) return;
+      setHandQueue((current) => {
+        const filtered = current.filter((entry) => entry.id !== from);
+        if (!nextRaised) {
+          handQueueRef.current = filtered;
+          return filtered;
+        }
+        const entry = {
+          id: from,
+          name: senderName || (from === meRef.current ? (nameRef.current || 'You') : 'Participant'),
+          raisedAt: raisedAt || new Date().toISOString(),
+        };
+        const updated = [...filtered, entry].sort((a, b) => (a.raisedAt || '').localeCompare(b.raisedAt || ''));
+        handQueueRef.current = updated;
+        return updated;
+      });
+
+      if (nextRaised && from !== meRef.current) {
+        if (!isParticipantsOpenRef.current) {
+          setUnreadHandCount((count) => count + 1);
+        }
+        showToast(`${senderName || 'Participant'} raised a hand`, 'info');
+      }
+    };
+
     socket.on('me', handleMe);
     socket.on('connect', handleSocketConnect);
     socket.on('disconnect', handleSocketDisconnect);
@@ -1085,6 +1163,7 @@ const ContextProvider = ({ children }) => {
     socket.on('call-chat-message', handleChatMessage);
     socket.on('call-reaction', handleReactionEvent);
     socket.on('call-soundboard', handleSoundboardEvent);
+    socket.on('call-hand-state', handleCallHandState);
     socket.on('callEnded', handleCallEnded);
     socket.on('call-error', handleCallError);
     socket.on('room-users', handleRoomUsers);
@@ -1095,6 +1174,7 @@ const ContextProvider = ({ children }) => {
     socket.on('room-chat-message', handleChatMessage);
     socket.on('room-reaction', handleReactionEvent);
     socket.on('room-soundboard', handleSoundboardEvent);
+    socket.on('room-hand-queue', handleRoomHandQueue);
     socket.on('room-signal', handleRoomSignal);
     socket.on('room-user-left', handleRoomUserLeft);
     socket.on('room-error', handleRoomError);
@@ -1118,6 +1198,7 @@ const ContextProvider = ({ children }) => {
       socket.off('call-chat-message', handleChatMessage);
       socket.off('call-reaction', handleReactionEvent);
       socket.off('call-soundboard', handleSoundboardEvent);
+      socket.off('call-hand-state', handleCallHandState);
       socket.off('callEnded', handleCallEnded);
       socket.off('call-error', handleCallError);
       socket.off('room-users', handleRoomUsers);
@@ -1128,6 +1209,7 @@ const ContextProvider = ({ children }) => {
       socket.off('room-chat-message', handleChatMessage);
       socket.off('room-reaction', handleReactionEvent);
       socket.off('room-soundboard', handleSoundboardEvent);
+      socket.off('room-hand-queue', handleRoomHandQueue);
       socket.off('room-signal', handleRoomSignal);
       socket.off('room-user-left', handleRoomUserLeft);
       socket.off('room-error', handleRoomError);
@@ -1147,7 +1229,7 @@ const ContextProvider = ({ children }) => {
       if (displayStreamRef.current) displayStreamRef.current.getTracks().forEach((track) => track.stop());
       if (localStreamRef.current) localStreamRef.current.getTracks().forEach((track) => track.stop());
     };
-  }, [acquireMedia, clearChat, clearReactions, createRoomPeer, fetchIceServers, showToast]);
+  }, [acquireMedia, clearChat, clearHandQueue, clearReactions, createRoomPeer, fetchIceServers, showToast]);
 
   useEffect(() => {
     if (mediaReady && roomId && roomId !== roomIdRef.current) {
@@ -1184,11 +1266,14 @@ const ContextProvider = ({ children }) => {
       setMeetingStartedAt(null);
       clearChat();
       clearReactions();
+      clearHandQueue();
       if (recorderRef.current) recorderRef.current.stop();
       if (displayStreamRef.current) stopScreenShareRef.current();
+    } else {
+      clearHandQueue();
     }
     window.history.replaceState({}, '', window.location.pathname);
-  }, [clearChat, clearReactions]);
+  }, [clearChat, clearHandQueue, clearReactions]);
 
   const joinRoom = useCallback((requestedRoomId) => {
     const cleanId = (requestedRoomId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
@@ -1311,6 +1396,43 @@ const ContextProvider = ({ children }) => {
       return true;
     }
     return false;
+  }, []);
+
+  const toggleHandRaise = useCallback(() => {
+    const currentlyRaised = Boolean(meRef.current && handQueueRef.current.some((entry) => entry.id === meRef.current));
+    const nextRaised = !currentlyRaised;
+    if (roomIdRef.current) {
+      socket.emit('room-hand-raise', { raised: nextRaised });
+      return true;
+    }
+    if (activePeerId.current) {
+      socket.emit('call-hand-raise', { raised: nextRaised, name: nameRef.current || 'Guest' });
+      return true;
+    }
+    return false;
+  }, []);
+
+  const lowerParticipantHand = useCallback((participantId) => {
+    if (!participantId) return false;
+    if (roomIdRef.current) {
+      if (participantId === meRef.current) {
+        socket.emit('room-hand-raise', { raised: false });
+      } else {
+        socket.emit('room-hand-lower', { participantId });
+      }
+      return true;
+    }
+    if (activePeerId.current && participantId === meRef.current) {
+      socket.emit('call-hand-raise', { raised: false, name: nameRef.current || 'Guest' });
+      return true;
+    }
+    return false;
+  }, []);
+
+  const lowerAllHands = useCallback(() => {
+    if (!roomIdRef.current) return false;
+    socket.emit('room-hand-lower-all');
+    return true;
   }, []);
 
   const toggleAudio = async () => {
@@ -1644,6 +1766,7 @@ const ContextProvider = ({ children }) => {
       setMeetingStartedAt(null);
       clearChat();
       clearReactions();
+      clearHandQueue();
       if (recorderRef.current) recorderRef.current.stop();
       if (displayStreamRef.current) stopScreenShareRef.current();
     }
@@ -1756,6 +1879,14 @@ const ContextProvider = ({ children }) => {
       lastSoundEvent,
       toggleSoundboardMuted,
       sendSoundEffect,
+      handQueue,
+      handRaised: Boolean(me && handQueue.some((entry) => entry.id === me)),
+      unreadHandCount,
+      toggleHandRaise,
+      lowerParticipantHand,
+      lowerAllHands,
+      setParticipantsOpen,
+      markHandsRead,
       noiseSuppression,
       echoCancellation,
       toggleNoiseSuppression,

@@ -31,6 +31,7 @@ const VideoPlayer = () => {
     acquireMedia,
     me,
     reactions,
+    handQueue,
     breakoutState,
     activeBreakoutRoom,
     breakoutAnnouncement,
@@ -55,6 +56,19 @@ const VideoPlayer = () => {
     return reactions.filter((r) => r.senderId === tileId);
   };
 
+  const getTileHandInfo = (tileId) => {
+    if (!handQueue || handQueue.length === 0) {
+      return { handRaised: false, handQueuePosition: null };
+    }
+    const idx = tileId === 'local'
+      ? handQueue.findIndex((entry) => entry.id === me)
+      : (tileId === 'direct-remote'
+        ? handQueue.findIndex((entry) => entry.id !== me)
+        : handQueue.findIndex((entry) => entry.id === tileId));
+    if (idx === -1) return { handRaised: false, handQueuePosition: null };
+    return { handRaised: true, handQueuePosition: idx + 1 };
+  };
+
   tiles.push({
     id: 'local',
     label: `${name || 'You'} · You`,
@@ -66,6 +80,7 @@ const VideoPlayer = () => {
     isSharingScreen,
     connectionState: 'connected',
     reactions: getTileReactions('local'),
+    ...getTileHandInfo('local'),
   });
 
   if ((callAccepted || directPeerState === 'calling' || directPeerState === 'connecting') && !callEnded) {
@@ -80,6 +95,7 @@ const VideoPlayer = () => {
       isSharingScreen: remoteMediaState.isSharingScreen,
       connectionState: remoteStream ? 'connected' : (directPeerState === 'idle' ? 'connecting' : directPeerState),
       reactions: getTileReactions('direct-remote'),
+      ...getTileHandInfo('direct-remote'),
     });
   }
 
@@ -96,6 +112,7 @@ const VideoPlayer = () => {
       connectionState: participant.connectionState || (participant.stream ? 'connected' : 'connecting'),
       onReconnect: () => reconnectRoomPeer(participant.id),
       reactions: getTileReactions(participant.id),
+      ...getTileHandInfo(participant.id),
     });
   });
 

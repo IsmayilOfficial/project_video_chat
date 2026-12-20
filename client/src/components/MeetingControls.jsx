@@ -25,6 +25,7 @@ import {
 import { SocketContext } from '../Context';
 import VideoEffectsControls from './VideoEffectsControls';
 import AudioProcessingControls from './AudioProcessingControls';
+import HandRaiseIcon from './HandRaiseIcon';
 import { formatRecordingDuration } from '../utils/meetingRecorder';
 import { SOUNDBOARD_EFFECTS } from '../utils/soundboard';
 
@@ -67,6 +68,11 @@ const MeetingControls = ({
     lastSoundEvent,
     toggleSoundboardMuted,
     sendSoundEffect,
+    handQueue,
+    handRaised,
+    unreadHandCount,
+    isRoomHost,
+    toggleHandRaise,
   } = useContext(SocketContext);
 
   const [effectsOpen, setEffectsOpen] = useState(false);
@@ -326,6 +332,17 @@ const MeetingControls = ({
 
         <button
           type="button"
+          className={`vm-ctrl-btn ${handRaised ? 'vm-ctrl-btn--hand' : ''}`}
+          onClick={toggleHandRaise}
+          aria-pressed={handRaised}
+          aria-label={handRaised ? 'Lower your hand' : 'Raise your hand'}
+        >
+          <HandRaiseIcon size={18} />
+          <span className="vm-ctrl-label">{handRaised ? 'Lower hand' : 'Raise hand'}</span>
+        </button>
+
+        <button
+          type="button"
           className={`vm-ctrl-btn ${isSharingScreen ? 'vm-ctrl-btn--active' : ''}`}
           onClick={isSharingScreen ? stopScreenShare : startScreenShare}
           aria-pressed={isSharingScreen}
@@ -377,13 +394,19 @@ const MeetingControls = ({
 
         <button
           type="button"
-          className={`vm-ctrl-btn ${drawerTab === 'participants' ? 'vm-ctrl-btn--active' : ''}`}
+          className={`vm-ctrl-btn ${drawerTab === 'participants' ? 'vm-ctrl-btn--active' : (handQueue.length > 0 && (isRoomHost || unreadHandCount > 0) ? 'vm-ctrl-btn--hand-alert' : '')}`}
           onClick={() => onToggleDrawerTab('participants')}
           aria-pressed={drawerTab === 'participants'}
-          aria-label="Toggle participants panel"
+          aria-label={handQueue.length > 0 ? `Toggle participants panel, ${handQueue.length} raised ${handQueue.length === 1 ? 'hand' : 'hands'}` : 'Toggle participants panel'}
         >
           <People fontSize="small" />
           <span className="vm-ctrl-label vm-tabular">People ({participantCount})</span>
+          {handQueue.length > 0 && (
+            <span className="vm-ctrl-hand-count vm-tabular" aria-hidden="true">
+              <HandRaiseIcon size={12} />
+              <span>{handQueue.length}</span>
+            </span>
+          )}
         </button>
 
         {(mainRoomId || roomId) && (
